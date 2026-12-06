@@ -44,8 +44,7 @@
       "nsis": {
         "languages": ["Russian", "English"],
         "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico",
-        "installerHooks": "nsis/hooks.nsh"
+        "uninstallerIcon": "icons/icon.ico"
       }
     }
   },

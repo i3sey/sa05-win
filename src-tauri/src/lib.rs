@@ -495,10 +495,9 @@ async fn apply_window_theme(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_flags = autostart::parse_launch_flags(std::env::args());
-    let cold_deep_link = std::env::args()
+    let pending_subscription_url = std::env::args()
         .skip(1)
         .find_map(|arg| subscription::parse_deep_link(&arg));
-    let pending_subscription_url = subscription::take_pending_subscription_url().or(cold_deep_link);
     let persisted = subscription::load_persisted_state();
     let initial_theme = persisted.settings.theme;
     let initial_auto_start_mode = persisted.settings.auto_start_mode;

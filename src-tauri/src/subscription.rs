@@ -25,44 +25,6 @@ fn state_file_path() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("state.json"))
 }
 
-fn pending_subscription_path() -> Result<PathBuf, String> {
-    Ok(app_data_dir()?.join("pending_subscription.txt"))
-}
-
-/// Decodes raw bytes written by the NSIS installer (`pending_subscription.txt`)
-/// into a trimmed subscription link if non-empty.
-pub fn decode_pending_subscription_bytes(bytes: &[u8]) -> Option<String> {
-    let raw = if bytes.starts_with(&[0xFF, 0xFE]) || (bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes[1] == 0) {
-        let slice = if bytes.starts_with(&[0xFF, 0xFE]) {
-            &bytes[2..]
-        } else {
-            bytes
-        };
-        let units: Vec<u16> = slice
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-        String::from_utf8_lossy(slice).into_owned()
-    };
-    let trimmed = raw.trim().trim_matches('\0').trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-/// Reads and deletes the one-shot subscription URL staged by the installer, if any.
-pub fn take_pending_subscription_url() -> Option<String> {
-    let path = pending_subscription_path().ok()?;
-    let bytes = std::fs::read(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    decode_pending_subscription_bytes(&bytes)
-}
-
 pub fn load_persisted_state() -> PersistedAppState {
     let Ok(path) = state_file_path() else {
         return PersistedAppState::default();
@@ -457,23 +419,5 @@ mod tests {
         assert_eq!(parsed_modern.settings.auto_start_mode, AutoStartMode::Minimized);
         assert!(parsed_modern.settings.auto_start);
         assert!(!parsed_modern.settings.auto_connect);
-    }
-
-    #[test]
-    fn decodes_pending_subscription_utf8_and_utf16() {
-        assert_eq!(
-            decode_pending_subscription_bytes(b"  https://example.com/sub?a=1 \r\n"),
-            Some("https://example.com/sub?a=1".to_string())
-        );
-        assert_eq!(decode_pending_subscription_bytes(b"   \r\n"), None);
-
-        let mut utf16 = vec![0xFFu8, 0xFE];
-        for u in "sa05://add/https%3A%2F%2Fexample.com".encode_utf16() {
-            utf16.extend_from_slice(&u.to_le_bytes());
-        }
-        assert_eq!(
-            decode_pending_subscription_bytes(&utf16),
-            Some("sa05://add/https%3A%2F%2Fexample.com".to_string())
-        );
     }
 }
