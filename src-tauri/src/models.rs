@@ -36,10 +36,21 @@ impl SubscriptionState {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum VpnMode {
+pub enum AutoStartMode {
     #[default]
-    Tun,
-    SystemProxy,
+    Off,
+    Normal,
+    Minimized,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoStartStatus {
+    pub mode: AutoStartMode,
+    pub registry_configured: bool,
+    pub registry_matches_current_exe: bool,
+    pub disabled_by_windows: bool,
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -51,26 +62,49 @@ pub enum ThemePreference {
     Light,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_update_repo() -> String {
+    "i3sey/sa05-win".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    pub vpn_mode: VpnMode,
+    #[serde(default)]
+    pub tun_enabled: bool,
+    #[serde(default)]
+    pub system_proxy_enabled: bool,
+    #[serde(default)]
     pub excluded_processes: Vec<String>,
+    #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    #[serde(default)]
     pub auto_start: bool,
+    #[serde(default)]
+    pub auto_start_mode: AutoStartMode,
+    #[serde(default = "default_true")]
+    pub auto_connect: bool,
+    #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default = "default_update_repo")]
     pub update_repo: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            vpn_mode: VpnMode::Tun,
+            tun_enabled: false,
+            system_proxy_enabled: false,
             excluded_processes: Vec::new(),
             minimize_to_tray: true,
             auto_start: false,
+            auto_start_mode: AutoStartMode::Off,
+            auto_connect: true,
             theme: ThemePreference::System,
-            update_repo: "i3sey/sa05-win".to_string(),
+            update_repo: default_update_repo(),
         }
     }
 }
@@ -78,7 +112,9 @@ impl Default for AppSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedAppState {
+    #[serde(default)]
     pub subscription: SubscriptionState,
+    #[serde(default)]
     pub settings: AppSettings,
 }
 
@@ -97,11 +133,69 @@ pub enum VpnConnectionStatus {
 #[serde(rename_all = "camelCase")]
 pub struct VpnRuntimeStatus {
     pub status: VpnConnectionStatus,
-    pub mode: VpnMode,
+    pub tun_enabled: bool,
+    pub system_proxy_enabled: bool,
     pub running_profile_id: Option<String>,
     pub running_profile_remarks: Option<String>,
     pub socks_port: Option<u16>,
+    pub http_port: Option<u16>,
     pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilePorts {
+    pub socks_port: u16,
+    pub http_port: u16,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DroverProxyMatch {
+    NotInstalled,
+    MatchesOurProxy,
+    DirectMode,
+    OtherProxy,
+    MissingConfig,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DroverProxyProtocol {
+    Socks5,
+    Http,
+    Direct,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordInstallationStatus {
+    pub channel: String,
+    pub root_dir: String,
+    pub app_dir: String,
+    pub app_version: String,
+    pub exe_name: String,
+    pub exe_path: String,
+    pub is_running: bool,
+    pub drover_installed: bool,
+    pub config_exists: bool,
+    pub packet_bin_exists: bool,
+    pub configured_proxy: Option<String>,
+    pub proxy_match: DroverProxyMatch,
+    pub expected_socks_proxy: Option<String>,
+    pub expected_http_proxy: Option<String>,
+    pub stale_app_dirs_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroverOverview {
+    pub installations: Vec<DiscordInstallationStatus>,
+    pub expected_socks_proxy: Option<String>,
+    pub expected_http_proxy: Option<String>,
+    pub vpn_connected: bool,
+    pub cached_version: Option<String>,
+    pub cached_ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

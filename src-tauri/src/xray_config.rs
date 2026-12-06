@@ -123,6 +123,48 @@ pub fn find_http_port(raw: &str) -> Option<u16> {
     None
 }
 
+/// Resolves the HTTP inbound port for a profile: reuses an existing `http` inbound port if one
+/// exists, otherwise picks the first free port starting from `socks_port + 1` that does not
+/// collide with any configured inbound port.
+pub fn resolve_http_port(raw: &str, socks_port: u16) -> u16 {
+    if let Some(existing) = find_http_port(raw) {
+        return existing;
+    }
+
+    let used_ports: Vec<u16> = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|root| root.get("inbounds")?.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|ib| ib.get("port")?.as_u64())
+        .filter(|&p| (1..=65535).contains(&p))
+        .map(|p| p as u16)
+        .collect();
+
+    let mut candidate = if socks_port < u16::MAX {
+        socks_port + 1
+    } else {
+        socks_port - 1
+    };
+
+    for _ in 0..100 {
+        if candidate != socks_port && !used_ports.contains(&candidate) && candidate >= 1024 {
+            return candidate;
+        }
+        candidate = if candidate < u16::MAX {
+            candidate + 1
+        } else {
+            10809
+        };
+    }
+
+    if socks_port == 10809 {
+        10810
+    } else {
+        10809
+    }
+}
+
 /// Prepends highest-priority Xray process-based direct routing rules for excluded `.exe` names.
 pub fn inject_process_exclusions(raw: &str, excluded_processes: &[String]) -> Result<String, String> {
     let cleaned: Vec<String> = excluded_processes
@@ -373,5 +415,26 @@ mod tests {
             "outbounds": []
         }"#;
         assert!(validate(cfg).is_err());
+    }
+
+    #[test]
+    fn resolves_http_port_without_collision() {
+        let cfg = r#"{
+            "inbounds": [
+                {"protocol": "socks", "listen": "127.0.0.1", "port": 10808, "settings": {"udp": true}},
+                {"protocol": "dokodemo-door", "listen": "127.0.0.1", "port": 10809}
+            ],
+            "outbounds": []
+        }"#;
+        assert_eq!(resolve_http_port(cfg, 10808), 10810);
+
+        let cfg_with_http = r#"{
+            "inbounds": [
+                {"protocol": "socks", "listen": "127.0.0.1", "port": 10808, "settings": {"udp": true}},
+                {"protocol": "http", "listen": "127.0.0.1", "port": 20809}
+            ],
+            "outbounds": []
+        }"#;
+        assert_eq!(resolve_http_port(cfg_with_http, 10808), 20809);
     }
 }

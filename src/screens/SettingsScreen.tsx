@@ -25,14 +25,22 @@ import {
 import {
   AppRelease,
   AppSettings,
+  AutoStartMode,
+  AutoStartStatus,
   PersistedAppState,
   ProcessItem,
   ThemePreference,
 } from "../types";
+import {
+  formatBytes,
+  formatDaysRu,
+  parseSubscriptionUserInfo,
+} from "../utils/text";
 
 interface SettingsScreenProps {
   appState: PersistedAppState;
   onUpdateSettings: (settings: AppSettings) => Promise<void>;
+  onGetAutoStartStatus: () => Promise<AutoStartStatus>;
   onImportSub: (url: string) => Promise<void>;
   onLogoutSub: () => Promise<void>;
   onGetProcesses: () => Promise<ProcessItem[]>;
@@ -43,6 +51,7 @@ interface SettingsScreenProps {
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   appState,
   onUpdateSettings,
+  onGetAutoStartStatus,
   onImportSub,
   onLogoutSub,
   onGetProcesses,
@@ -58,6 +67,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [procFilter, setProcFilter] = useState("");
   const [processes, setProcesses] = useState<ProcessItem[]>([]);
 
+  const [autoStartStatus, setAutoStartStatus] =
+    useState<AutoStartStatus | null>(null);
+  const [behaviorError, setBehaviorError] = useState<string | null>(null);
+
   const [checkingUpd, setCheckingUpd] = useState(false);
   const [installingUpd, setInstallingUpd] = useState(false);
   const [release, setRelease] = useState<AppRelease | null>(null);
@@ -66,6 +79,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   useEffect(() => {
     void onGetProcesses().then(setProcesses);
   }, [onGetProcesses]);
+
+  useEffect(() => {
+    void onGetAutoStartStatus()
+      .then(setAutoStartStatus)
+      .catch(() => setAutoStartStatus(null));
+  }, [onGetAutoStartStatus, settings.autoStartMode]);
+
+  const applySettings = async (nextSettings: AppSettings) => {
+    setBehaviorError(null);
+    try {
+      await onUpdateSettings(nextSettings);
+      const st = await onGetAutoStartStatus();
+      setAutoStartStatus(st);
+    } catch (err) {
+      setBehaviorError(String(err));
+    }
+  };
 
   const filteredProcesses = useMemo(() => {
     const q = procFilter.trim().toLowerCase();
@@ -136,15 +166,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
   };
 
+  const autoStartLabels: Record<AutoStartMode, string> = {
+    off: "Выключен",
+    normal: "Обычный (с окном)",
+    minimized: "В свёрнутом режиме (в трее)",
+  };
+
+  const autoStartDescriptions: Record<AutoStartMode, string> = {
+    off: "Приложение запускается только вручную",
+    normal: "Запуск вместе с Windows с открытием главного окна",
+    minimized: "Запуск только в системном трее (без окна) при старте Windows",
+  };
+
   const themeLabels: Record<ThemePreference, string> = {
     system: "Как в системе (Windows 11)",
     dark: "Тёмная",
     light: "Светлая",
   };
 
+  const userInfo = useMemo(
+    () => parseSubscriptionUserInfo(subscription.userInfo),
+    [subscription.userInfo]
+  );
+
+  const expireSummary = (() => {
+    if (userInfo.isUnlimited) return "Подписка бессрочная";
+    if (userInfo.expireAtMs !== null) {
+      const dateStr = new Date(userInfo.expireAtMs).toLocaleDateString("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      });
+      if (userInfo.isExpired) return `Подписка истекла ${dateStr}`;
+      return `Действует до ${dateStr} (осталось ${formatDaysRu(userInfo.daysLeft ?? 0)})`;
+    }
+    return "Срок окончания не указан сервером";
+  })();
+
   return (
-    <div className="col-gap" style={{ gap: 14 }}>
-      <Title2>Настройки</Title2>
+    <div className="col-gap" style={{ gap: 16 }}>
+      <Title2 style={{ paddingLeft: 2 }}>Настройки</Title2>
 
       {/* Subscription Card */}
       <Card
@@ -152,12 +213,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         style={{
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
         }}
       >
-        <div className="col-gap" style={{ gap: 10 }}>
-          <Text weight="semibold">Подписка</Text>
+        <div className="col-gap" style={{ gap: 12 }}>
+          <Text weight="semibold" size={400}>
+            Подписка
+          </Text>
+          <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+            {expireSummary}
+            {userInfo.usedBytes !== null && userInfo.totalBytes !== null
+              ? ` • Трафик: ${formatBytes(userInfo.usedBytes)} / ${formatBytes(userInfo.totalBytes)}`
+              : ""}
+          </Text>
           {subMsg && (
-            <MessageBar intent="info">
+            <MessageBar intent="info" style={{ borderRadius: 12 }}>
               <MessageBarBody>{subMsg}</MessageBarBody>
             </MessageBar>
           )}
@@ -165,12 +235,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <Input
               value={subUrl}
               onChange={(_, d) => setSubUrl(d.value)}
-              style={{ flex: 1 }}
+              style={{ flex: 1, borderRadius: 10 }}
             />
             <Button
               appearance="primary"
               disabled={subBusy}
               onClick={handleSaveSub}
+              style={{ borderRadius: 9999, paddingInline: 16 }}
             >
               Применить
             </Button>
@@ -178,6 +249,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               appearance="subtle"
               icon={<SignOutRegular />}
               onClick={() => void onLogoutSub()}
+              style={{ borderRadius: 9999 }}
             >
               Выйти
             </Button>
@@ -191,12 +263,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         style={{
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
         }}
       >
-        <div className="col-gap" style={{ gap: 10 }}>
+        <div className="col-gap" style={{ gap: 12 }}>
           <div className="row-between">
             <div>
-              <Text weight="semibold" block>
+              <Text weight="semibold" size={400} block>
                 Исключения приложений (Split Tunneling)
               </Text>
               <Text
@@ -211,19 +284,24 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               size="small"
               icon={<ArrowSyncRegular />}
               onClick={() => void onGetProcesses().then(setProcesses)}
+              style={{ borderRadius: 9999 }}
             >
               Обновить список
             </Button>
           </div>
 
           {settings.excludedProcesses.length > 0 && (
-            <div className="row-gap" style={{ flexWrap: "wrap" }}>
+            <div className="row-gap" style={{ flexWrap: "wrap", gap: 6 }}>
               {settings.excludedProcesses.map((exe) => (
                 <Badge
                   key={exe}
                   appearance="tint"
                   color="brand"
-                  style={{ cursor: "pointer", padding: "4px 8px" }}
+                  style={{
+                    cursor: "pointer",
+                    padding: "5px 10px",
+                    borderRadius: 9999,
+                  }}
                   onClick={() => toggleExcluded(exe)}
                 >
                   {exe} <DeleteRegular style={{ marginLeft: 4 }} />
@@ -237,9 +315,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               placeholder="Добавить процесс (например, steam.exe)"
               value={manualExe}
               onChange={(_, d) => setManualExe(d.value)}
-              style={{ flex: 1 }}
+              style={{ flex: 1, borderRadius: 10 }}
             />
-            <Button onClick={addManualExe} disabled={!manualExe.trim()}>
+            <Button
+              onClick={addManualExe}
+              disabled={!manualExe.trim()}
+              style={{ borderRadius: 9999, paddingInline: 16 }}
+            >
               Добавить
             </Button>
           </div>
@@ -249,11 +331,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             placeholder="Поиск среди запущенных процессов..."
             value={procFilter}
             onChange={(_, d) => setProcFilter(d.value)}
+            style={{ borderRadius: 10 }}
           />
 
           <div
             className="col-gap"
-            style={{ maxHeight: 190, overflowY: "auto", gap: 4 }}
+            style={{
+              maxHeight: 190,
+              overflowY: "auto",
+              gap: 4,
+              padding: "6px 8px",
+              borderRadius: 12,
+              backgroundColor: tokens.colorNeutralBackground2,
+              border: `1px solid ${tokens.colorNeutralStroke2}`,
+            }}
           >
             {filteredProcesses.map((p) => (
               <Checkbox
@@ -273,34 +364,151 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         style={{
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
         }}
       >
         <div className="col-gap" style={{ gap: 12 }}>
-          <Text weight="semibold">Поведение и оформление Windows 11</Text>
+          <Text weight="semibold" size={400}>
+            Поведение и оформление Windows 11
+          </Text>
 
-          <div className="row-between">
-            <Text>Сворачивать в системный трей при закрытии окна</Text>
+          <div
+            className="list-row"
+            style={{
+              gap: 16,
+              backgroundColor: tokens.colorNeutralBackground2,
+              border: `1px solid ${tokens.colorNeutralStroke2}`,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <Text block>Автозапуск с Windows</Text>
+              <Text
+                size={200}
+                style={{ color: tokens.colorNeutralForeground3 }}
+              >
+                {autoStartDescriptions[settings.autoStartMode]}
+              </Text>
+            </div>
+            <Dropdown
+              value={autoStartLabels[settings.autoStartMode]}
+              selectedOptions={[settings.autoStartMode]}
+              onOptionSelect={(_, d) => {
+                if (d.optionValue) {
+                  const nextMode = d.optionValue as AutoStartMode;
+                  void applySettings({
+                    ...settings,
+                    autoStartMode: nextMode,
+                    autoStart: nextMode !== "off",
+                  });
+                }
+              }}
+              style={{ minWidth: 240, borderRadius: 10 }}
+            >
+              <Option value="off">{autoStartLabels.off}</Option>
+              <Option value="normal">{autoStartLabels.normal}</Option>
+              <Option value="minimized">{autoStartLabels.minimized}</Option>
+            </Dropdown>
+          </div>
+
+          <div
+            className="list-row"
+            style={{
+              gap: 16,
+              backgroundColor: tokens.colorNeutralBackground2,
+              border: `1px solid ${tokens.colorNeutralStroke2}`,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <Text block>Автоподключение при запуске</Text>
+              <Text
+                size={200}
+                style={{ color: tokens.colorNeutralForeground3 }}
+              >
+                Сразу запускать VPN (Xray) при старте SA05, чтобы браузер и Discord работали без ручного включения
+              </Text>
+            </div>
             <Switch
-              checked={settings.minimizeToTray}
+              checked={settings.autoConnect}
               onChange={(_, d) =>
-                void onUpdateSettings({ ...settings, minimizeToTray: d.checked })
+                void applySettings({ ...settings, autoConnect: d.checked })
               }
             />
           </div>
 
-          <div className="row-between">
+          {behaviorError && (
+            <MessageBar intent="error" style={{ borderRadius: 8 }}>
+              <MessageBarBody>{behaviorError}</MessageBarBody>
+            </MessageBar>
+          )}
+
+          {!behaviorError &&
+            settings.autoStartMode !== "off" &&
+            autoStartStatus?.disabledByWindows && (
+              <MessageBar intent="warning" style={{ borderRadius: 8 }}>
+                <MessageBarBody>
+                  Автозапуск SA05 отключён в Диспетчере задач Windows (вкладка «Автозагрузка»). Выберите нужный режим повторно, чтобы снова активировать его.
+                </MessageBarBody>
+              </MessageBar>
+            )}
+
+          {!behaviorError &&
+            settings.autoStartMode !== "off" &&
+            settings.tunEnabled && (
+              <MessageBar intent="warning" style={{ borderRadius: 8 }}>
+                <MessageBarBody>
+                  Включён режим TUN — после перезагрузки Windows для запуска TUN требуются права администратора. Для работы браузера и Discord (Drover) без прав администратора используйте режим «Только ядро» или «Системный прокси».
+                </MessageBarBody>
+              </MessageBar>
+            )}
+
+          {!behaviorError &&
+            settings.autoStartMode !== "off" &&
+            !settings.autoConnect && (
+              <MessageBar intent="info" style={{ borderRadius: 8 }}>
+                <MessageBarBody>
+                  Автозапуск включён, но автоподключение выключено — включите «Автоподключение при запуске», чтобы VPN стартовал сразу после входа в систему.
+                </MessageBarBody>
+              </MessageBar>
+            )}
+
+          <div
+            className="list-row"
+            style={{
+              gap: 16,
+              backgroundColor: tokens.colorNeutralBackground2,
+              border: `1px solid ${tokens.colorNeutralStroke2}`,
+            }}
+          >
+            <Text>Сворачивать в системный трей при закрытии окна</Text>
+            <Switch
+              checked={settings.minimizeToTray}
+              onChange={(_, d) =>
+                void applySettings({ ...settings, minimizeToTray: d.checked })
+              }
+            />
+          </div>
+
+          <div
+            className="list-row"
+            style={{
+              gap: 16,
+              backgroundColor: tokens.colorNeutralBackground2,
+              border: `1px solid ${tokens.colorNeutralStroke2}`,
+            }}
+          >
             <Text>Тема оформления (Mica)</Text>
             <Dropdown
               value={themeLabels[settings.theme]}
               selectedOptions={[settings.theme]}
               onOptionSelect={(_, d) => {
                 if (d.optionValue) {
-                  void onUpdateSettings({
+                  void applySettings({
                     ...settings,
                     theme: d.optionValue as ThemePreference,
                   });
                 }
               }}
+              style={{ minWidth: 240, borderRadius: 10 }}
             >
               <Option value="system">{themeLabels.system}</Option>
               <Option value="dark">{themeLabels.dark}</Option>
@@ -316,12 +524,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         style={{
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
         }}
       >
-        <div className="col-gap" style={{ gap: 10 }}>
+        <div className="col-gap" style={{ gap: 12 }}>
           <div className="row-between">
             <div>
-              <Text weight="semibold" block>
+              <Text weight="semibold" size={400} block>
                 Обновления (GitHub Releases)
               </Text>
               <Text
@@ -336,13 +545,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               disabled={checkingUpd}
               icon={checkingUpd ? <Spinner size="tiny" /> : <ArrowSyncRegular />}
               onClick={handleCheckUpdate}
+              style={{ borderRadius: 9999, paddingInline: 16 }}
             >
               Проверить обновления
             </Button>
           </div>
 
           {updError && (
-            <MessageBar intent="error">
+            <MessageBar intent="error" style={{ borderRadius: 12 }}>
               <MessageBarBody>{updError}</MessageBarBody>
             </MessageBar>
           )}
@@ -351,7 +561,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div className="col-gap" style={{ gap: 8 }}>
               <Text>
                 Последний релиз: <b>{release.name}</b> ({release.versionName}){" "}
-                {release.isNewer ? "— доступно обновление" : "— у вас актуальная версия"}
+                {release.isNewer
+                  ? "— доступно обновление"
+                  : "— у вас актуальная версия"}
               </Text>
               {release.isNewer && release.assetUrl && (
                 <Button
@@ -365,6 +577,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     )
                   }
                   onClick={handleInstallUpdate}
+                  style={{ borderRadius: 9999 }}
                 >
                   Скачать и установить ({release.assetName})
                 </Button>

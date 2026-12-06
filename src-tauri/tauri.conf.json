@@ -13,13 +13,14 @@
     "windows": [
       {
         "title": "SA05",
-        "width": 960,
-        "height": 680,
+        "width": 1100,
+        "height": 800,
         "minWidth": 760,
         "minHeight": 540,
         "resizable": true,
         "transparent": true,
-        "decorations": true
+        "decorations": true,
+        "visible": false
       }
     ],
     "security": {
@@ -28,7 +29,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,7 +39,15 @@
     ],
     "resources": [
       "resources/*"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "languages": ["Russian", "English"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
   },
   "plugins": {
     "deep-link": {

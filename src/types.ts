@@ -15,14 +15,26 @@ export interface SubscriptionState {
   updateIntervalHours: number | null;
 }
 
-export type VpnMode = "tun" | "system_proxy";
+export type AutoStartMode = "off" | "normal" | "minimized";
+
+export interface AutoStartStatus {
+  mode: AutoStartMode;
+  registryConfigured: boolean;
+  registryMatchesCurrentExe: boolean;
+  disabledByWindows: boolean;
+  command: string | null;
+}
+
 export type ThemePreference = "system" | "dark" | "light";
 
 export interface AppSettings {
-  vpnMode: VpnMode;
+  tunEnabled: boolean;
+  systemProxyEnabled: boolean;
   excludedProcesses: string[];
   minimizeToTray: boolean;
   autoStart: boolean;
+  autoStartMode: AutoStartMode;
+  autoConnect: boolean;
   theme: ThemePreference;
   updateRepo: string;
 }
@@ -41,11 +53,54 @@ export type VpnConnectionStatus =
 
 export interface VpnRuntimeStatus {
   status: VpnConnectionStatus;
-  mode: VpnMode;
+  tunEnabled: boolean;
+  systemProxyEnabled: boolean;
   runningProfileId: string | null;
   runningProfileRemarks: string | null;
   socksPort: number | null;
+  httpPort: number | null;
   errorMessage: string | null;
+}
+
+export interface ProfilePorts {
+  socksPort: number;
+  httpPort: number;
+}
+
+export type DroverProxyMatch =
+  | "not_installed"
+  | "matches_our_proxy"
+  | "direct_mode"
+  | "other_proxy"
+  | "missing_config";
+
+export type DroverProxyProtocol = "socks5" | "http" | "direct";
+
+export interface DiscordInstallationStatus {
+  channel: string;
+  rootDir: string;
+  appDir: string;
+  appVersion: string;
+  exeName: string;
+  exePath: string;
+  isRunning: boolean;
+  droverInstalled: boolean;
+  configExists: boolean;
+  packetBinExists: boolean;
+  configuredProxy: string | null;
+  proxyMatch: DroverProxyMatch;
+  expectedSocksProxy: string | null;
+  expectedHttpProxy: string | null;
+  staleAppDirsCount: number;
+}
+
+export interface DroverOverview {
+  installations: DiscordInstallationStatus[];
+  expectedSocksProxy: string | null;
+  expectedHttpProxy: string | null;
+  vpnConnected: boolean;
+  cachedVersion: string | null;
+  cachedReady: boolean;
 }
 
 export interface XrayHost {

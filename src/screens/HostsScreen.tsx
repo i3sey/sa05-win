@@ -9,6 +9,7 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { GlobeRegular, PlayRegular } from "@fluentui/react-icons";
+import { EmojiText } from "../components/EmojiText";
 import { XrayHost } from "../types";
 
 interface HostsScreenProps {
@@ -47,8 +48,8 @@ export const HostsScreen: React.FC<HostsScreenProps> = ({
   };
 
   return (
-    <div className="col-gap" style={{ gap: 14 }}>
-      <div>
+    <div className="col-gap" style={{ gap: 16 }}>
+      <div style={{ paddingLeft: 2 }}>
         <Title2 block>Хосты (Пинг)</Title2>
         <Text size={300} style={{ color: tokens.colorNeutralForeground3 }}>
           Реальный HTTPS-пинг через временный процесс Xray для каждого outbound
@@ -60,6 +61,7 @@ export const HostsScreen: React.FC<HostsScreenProps> = ({
         style={{
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
         }}
       >
         {hosts.length === 0 ? (
@@ -74,13 +76,22 @@ export const HostsScreen: React.FC<HostsScreenProps> = ({
                 <div
                   key={host.id}
                   className="list-row"
-                  style={{ backgroundColor: tokens.colorNeutralBackground2 }}
+                  style={{
+                    backgroundColor: tokens.colorNeutralBackground2,
+                    border: `1px solid ${tokens.colorNeutralStroke2}`,
+                  }}
                 >
                   <div className="row-gap">
-                    <GlobeRegular />
+                    <GlobeRegular
+                      style={{
+                        fontSize: 18,
+                        color: tokens.colorNeutralForeground2,
+                      }}
+                    />
                     <div>
                       <Text weight="semibold" block>
-                        {host.tag} ({host.protocol.toUpperCase()})
+                        <EmojiText text={host.tag} /> (
+                        {host.protocol.toUpperCase()})
                       </Text>
                       <Text
                         size={200}
@@ -94,12 +105,20 @@ export const HostsScreen: React.FC<HostsScreenProps> = ({
                   <div className="row-gap">
                     {st?.loading && <Spinner size="tiny" />}
                     {st?.ms !== undefined && (
-                      <Badge appearance="tint" color="success">
+                      <Badge
+                        appearance="tint"
+                        color={st.ms > 350 ? "warning" : "success"}
+                        style={{ borderRadius: 9999, paddingInline: 10 }}
+                      >
                         {st.ms} мс
                       </Badge>
                     )}
                     {st?.error && (
-                      <Badge appearance="tint" color="danger">
+                      <Badge
+                        appearance="tint"
+                        color="danger"
+                        style={{ borderRadius: 9999, paddingInline: 10 }}
+                      >
                         {st.error}
                       </Badge>
                     )}
@@ -109,6 +128,7 @@ export const HostsScreen: React.FC<HostsScreenProps> = ({
                       icon={<PlayRegular />}
                       disabled={st?.loading}
                       onClick={() => void pingOne(host)}
+                      style={{ borderRadius: 9999, paddingInline: 12 }}
                     >
                       Пинг
                     </Button>

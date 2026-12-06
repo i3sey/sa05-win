@@ -61,8 +61,8 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
   };
 
   return (
-    <div className="col-gap" style={{ gap: 14 }}>
-      <div className="row-between">
+    <div className="col-gap" style={{ gap: 16 }}>
+      <div className="row-between" style={{ paddingLeft: 2 }}>
         <div>
           <Title2 block>Диагностика</Title2>
           <Text size={300} style={{ color: tokens.colorNeutralForeground3 }}>
@@ -74,13 +74,14 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
           icon={running ? <Spinner size="tiny" /> : <PulseRegular />}
           disabled={running}
           onClick={handleStart}
+          style={{ borderRadius: 9999, paddingInline: 18, height: 38 }}
         >
           {running ? "Проверка..." : "Запустить проверку"}
         </Button>
       </div>
 
       {summary && (
-        <MessageBar intent="info">
+        <MessageBar intent="info" style={{ borderRadius: 12 }}>
           <MessageBarBody>
             {viaVpn ? "[Через VPN] " : "[Напрямую] "}
             {summary}
@@ -93,6 +94,7 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
         style={{
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
         }}
       >
         {items.length === 0 ? (
@@ -101,26 +103,33 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
             Discord, BBC, Signal, YouTube и Telegram.
           </Text>
         ) : (
-          <div className="col-gap" style={{ gap: 6 }}>
+          <div className="col-gap" style={{ gap: 8 }}>
             {items.map((item) => (
               <div
                 key={item.id}
                 className="list-row"
                 style={{
                   backgroundColor: tokens.colorNeutralBackground2,
+                  border: `1px solid ${tokens.colorNeutralStroke2}`,
                 }}
               >
                 <div className="row-gap">
                   {item.status === "running" && <Spinner size="tiny" />}
                   {item.status === "success" && (
                     <CheckmarkCircleFilled
-                      style={{ color: tokens.colorPaletteGreenForeground1 }}
+                      style={{
+                        fontSize: 18,
+                        color: tokens.colorPaletteGreenForeground1,
+                      }}
                     />
                   )}
                   {(item.status === "failed" ||
                     item.status === "inconclusive") && (
                     <DismissCircleFilled
-                      style={{ color: tokens.colorPaletteRedForeground1 }}
+                      style={{
+                        fontSize: 18,
+                        color: tokens.colorPaletteRedForeground1,
+                      }}
                     />
                   )}
                   <div>
@@ -142,7 +151,11 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
 
                 <div className="row-gap">
                   {item.delayMs !== null && (
-                    <Badge appearance="tint" color="informative">
+                    <Badge
+                      appearance="tint"
+                      color="informative"
+                      style={{ borderRadius: 9999, paddingInline: 10 }}
+                    >
                       {item.delayMs} мс
                     </Badge>
                   )}
@@ -151,6 +164,7 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
                     size="small"
                     icon={<OpenRegular />}
                     onClick={() => void openUrl(item.url)}
+                    style={{ borderRadius: 9999 }}
                   >
                     Открыть
                   </Button>

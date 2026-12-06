@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use sysinfo::System;
@@ -10,13 +11,14 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::models::{
-    ProcessItem, SubscriptionProfile, VpnConnectionStatus, VpnMode, VpnRuntimeStatus,
+    ProcessItem, SubscriptionProfile, VpnConnectionStatus, VpnRuntimeStatus,
 };
 use crate::subscription::app_data_dir;
 use crate::xray_config;
 
 pub struct VpnController {
     inner: Mutex<VpnInner>,
+    op_seq: AtomicU64,
 }
 
 struct VpnInner {
@@ -39,14 +41,19 @@ impl Default for VpnController {
                 runtime_config_path: None,
                 system_proxy_applied: false,
             }),
+            op_seq: AtomicU64::new(0),
         }
     }
 }
 
 impl VpnController {
+    pub fn op_seq(&self) -> u64 {
+        self.op_seq.load(Ordering::SeqCst)
+    }
+
     pub async fn status(&self) -> VpnRuntimeStatus {
         let mut guard = self.inner.lock().await;
-        // Reconcile if xray died unexpectedly
+        // Reconcile if xray or tun2socks died unexpectedly
         if guard.status.status == VpnConnectionStatus::Connected {
             if let Some(child) = guard.xray_child.as_mut() {
                 if let Ok(Some(exit)) = child.try_wait() {
@@ -54,6 +61,15 @@ impl VpnController {
                     guard.status.error_message =
                         Some(format!("Xray завершился неожиданно ({exit})"));
                     Self::cleanup_locked(&mut guard).await;
+                    return guard.status.clone();
+                }
+            }
+            if let Some(tun) = guard.tun_child.as_mut() {
+                if let Ok(Some(exit)) = tun.try_wait() {
+                    guard.status.tun_enabled = false;
+                    guard.status.error_message =
+                        Some(format!("tun2socks завершился неожиданно ({exit})"));
+                    Self::stop_tun_locked(&mut guard).await;
                 }
             }
         }
@@ -64,18 +80,22 @@ impl VpnController {
         &self,
         app: &AppHandle,
         profile: &SubscriptionProfile,
-        mode: VpnMode,
+        tun_enabled: bool,
+        system_proxy_enabled: bool,
         excluded_processes: &[String],
     ) -> Result<VpnRuntimeStatus, String> {
+        self.op_seq.fetch_add(1, Ordering::SeqCst);
         let mut guard = self.inner.lock().await;
         Self::cleanup_locked(&mut guard).await;
 
         guard.status = VpnRuntimeStatus {
             status: VpnConnectionStatus::Connecting,
-            mode,
+            tun_enabled,
+            system_proxy_enabled,
             running_profile_id: Some(profile.id.clone()),
             running_profile_remarks: Some(profile.remarks.clone()),
             socks_port: None,
+            http_port: None,
             error_message: None,
         };
 
@@ -91,14 +111,10 @@ impl VpnController {
         let mut runtime_json = xray_config::quiet_runtime(&validated.runtime_json)?;
         runtime_json = xray_config::inject_process_exclusions(&runtime_json, excluded_processes)?;
 
-        let http_port = if mode == VpnMode::SystemProxy {
-            let existing = xray_config::find_http_port(&runtime_json);
-            let port = existing.unwrap_or_else(|| validated.socks_port.saturating_add(1));
-            runtime_json = xray_config::ensure_http_inbound(&runtime_json, port)?;
-            Some(port)
-        } else {
-            None
-        };
+        // Always expose both SOCKS5 and HTTP inbounds so Core-only apps, browsers, and Drover
+        // can use whichever protocol they prefer at any time.
+        let http_port = xray_config::resolve_http_port(&runtime_json, validated.socks_port);
+        runtime_json = xray_config::ensure_http_inbound(&runtime_json, http_port)?;
 
         let resources_dir = resolve_resources_dir(app)?;
         let xray_bin = resources_dir.join("xray.exe");
@@ -142,95 +158,147 @@ impl VpnController {
             return Err(e);
         }
 
-        match mode {
-            VpnMode::SystemProxy => {
-                let port = http_port.unwrap_or(validated.socks_port.saturating_add(1));
-                if let Err(e) = set_windows_system_proxy(Some(port)) {
-                    Self::cleanup_locked(&mut guard).await;
-                    guard.status.status = VpnConnectionStatus::Error;
-                    guard.status.error_message = Some(e.clone());
-                    return Err(e);
-                }
-                guard.system_proxy_applied = true;
+        if system_proxy_enabled {
+            if let Err(e) = set_windows_system_proxy(Some(http_port)) {
+                Self::cleanup_locked(&mut guard).await;
+                guard.status.status = VpnConnectionStatus::Error;
+                guard.status.error_message = Some(e.clone());
+                return Err(e);
             }
-            VpnMode::Tun => {
-                let tun_bin = resources_dir.join("tun2socks.exe");
-                let wintun_dll = resources_dir.join("wintun.dll");
-                if !tun_bin.exists() || !wintun_dll.exists() {
-                    Self::cleanup_locked(&mut guard).await;
-                    let msg = format!(
-                        "Для режима TUN нужны tun2socks.exe и wintun.dll в {}",
-                        resources_dir.display()
-                    );
-                    guard.status.status = VpnConnectionStatus::Error;
-                    guard.status.error_message = Some(msg.clone());
-                    return Err(msg);
-                }
+            guard.system_proxy_applied = true;
+        }
 
-                // Add bypass routes for Xray server IPs before hijacking 0.0.0.0/1 + 128.0.0.0/1
-                let remote_addrs = xray_config::extract_remote_addresses(&profile.json);
-                let bypass_ips = add_tun_bypass_routes(&remote_addrs);
-                guard.bypass_routes = bypass_ips;
-
-                let mut tun_cmd = Command::new(&tun_bin);
-                tun_cmd
-                    .arg("-device")
-                    .arg("tun://sa05-tun")
-                    .arg("-proxy")
-                    .arg(format!("socks5://127.0.0.1:{}", validated.socks_port))
-                    .arg("-loglevel")
-                    .arg("error")
-                    .current_dir(&resources_dir)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                hide_console_window(&mut tun_cmd);
-
-                let tun_child = match tun_cmd.spawn() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        Self::cleanup_locked(&mut guard).await;
-                        let msg = format!("Не удалось запустить tun2socks.exe: {e}");
-                        guard.status.status = VpnConnectionStatus::Error;
-                        guard.status.error_message = Some(msg.clone());
-                        return Err(msg);
-                    }
-                };
-                guard.tun_child = Some(tun_child);
-
-                if let Err(e) = configure_wintun_interface("sa05-tun").await {
-                    Self::cleanup_locked(&mut guard).await;
-                    guard.status.status = VpnConnectionStatus::Error;
-                    guard.status.error_message = Some(e.clone());
-                    return Err(e);
-                }
+        if tun_enabled {
+            if let Err(e) =
+                Self::start_tun_locked(&mut guard, &resources_dir, profile, validated.socks_port)
+                    .await
+            {
+                Self::cleanup_locked(&mut guard).await;
+                guard.status.status = VpnConnectionStatus::Error;
+                guard.status.error_message = Some(e.clone());
+                return Err(e);
             }
         }
 
         guard.status.status = VpnConnectionStatus::Connected;
         guard.status.socks_port = Some(validated.socks_port);
+        guard.status.http_port = Some(http_port);
+        Ok(guard.status.clone())
+    }
+
+    pub async fn apply_toggles(
+        &self,
+        app: &AppHandle,
+        profile: Option<&SubscriptionProfile>,
+        tun_enabled: bool,
+        system_proxy_enabled: bool,
+    ) -> Result<VpnRuntimeStatus, String> {
+        let mut guard = self.inner.lock().await;
+
+        if guard.status.status != VpnConnectionStatus::Connected {
+            guard.status.tun_enabled = tun_enabled;
+            guard.status.system_proxy_enabled = system_proxy_enabled;
+            return Ok(guard.status.clone());
+        }
+
+        // Apply or clear Windows System Proxy without interrupting Xray core
+        if system_proxy_enabled && !guard.system_proxy_applied {
+            let http_port = guard
+                .status
+                .http_port
+                .ok_or_else(|| "HTTP-порт Xray не определён".to_string())?;
+            set_windows_system_proxy(Some(http_port))?;
+            guard.system_proxy_applied = true;
+        } else if !system_proxy_enabled && guard.system_proxy_applied {
+            set_windows_system_proxy(None)?;
+            guard.system_proxy_applied = false;
+        }
+        guard.status.system_proxy_enabled = system_proxy_enabled;
+
+        // Start or stop TUN adapter without interrupting Xray core
+        if tun_enabled && guard.tun_child.is_none() {
+            let prof = profile.ok_or_else(|| "Нет активного профиля для запуска TUN".to_string())?;
+            let socks_port = guard
+                .status
+                .socks_port
+                .ok_or_else(|| "SOCKS-порт Xray не определён".to_string())?;
+            let resources_dir = resolve_resources_dir(app)?;
+            if let Err(e) = Self::start_tun_locked(&mut guard, &resources_dir, prof, socks_port).await
+            {
+                Self::stop_tun_locked(&mut guard).await;
+                guard.status.tun_enabled = false;
+                return Err(e);
+            }
+        } else if !tun_enabled && (guard.tun_child.is_some() || !guard.bypass_routes.is_empty()) {
+            Self::stop_tun_locked(&mut guard).await;
+        }
+        guard.status.tun_enabled = tun_enabled;
+        guard.status.error_message = None;
+
         Ok(guard.status.clone())
     }
 
     pub async fn disconnect(&self) -> VpnRuntimeStatus {
+        self.op_seq.fetch_add(1, Ordering::SeqCst);
         let mut guard = self.inner.lock().await;
         guard.status.status = VpnConnectionStatus::Disconnecting;
         Self::cleanup_locked(&mut guard).await;
         guard.status = VpnRuntimeStatus {
             status: VpnConnectionStatus::Disconnected,
-            mode: guard.status.mode,
+            tun_enabled: guard.status.tun_enabled,
+            system_proxy_enabled: guard.status.system_proxy_enabled,
             running_profile_id: None,
             running_profile_remarks: None,
             socks_port: None,
+            http_port: None,
             error_message: None,
         };
         guard.status.clone()
     }
 
-    async fn cleanup_locked(guard: &mut VpnInner) {
-        if guard.system_proxy_applied {
-            let _ = set_windows_system_proxy(None);
-            guard.system_proxy_applied = false;
+    async fn start_tun_locked(
+        guard: &mut VpnInner,
+        resources_dir: &PathBuf,
+        profile: &SubscriptionProfile,
+        socks_port: u16,
+    ) -> Result<(), String> {
+        let tun_bin = resources_dir.join("tun2socks.exe");
+        let wintun_dll = resources_dir.join("wintun.dll");
+        if !tun_bin.exists() || !wintun_dll.exists() {
+            return Err(format!(
+                "Для режима TUN нужны tun2socks.exe и wintun.dll в {}",
+                resources_dir.display()
+            ));
         }
+
+        // Add bypass routes for Xray server IPs before hijacking 0.0.0.0/1 + 128.0.0.0/1
+        let remote_addrs = xray_config::extract_remote_addresses(&profile.json);
+        let bypass_ips = add_tun_bypass_routes(&remote_addrs);
+        guard.bypass_routes = bypass_ips;
+
+        let mut tun_cmd = Command::new(&tun_bin);
+        tun_cmd
+            .arg("-device")
+            .arg("tun://sa05-tun")
+            .arg("-proxy")
+            .arg(format!("socks5://127.0.0.1:{socks_port}"))
+            .arg("-loglevel")
+            .arg("error")
+            .current_dir(resources_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console_window(&mut tun_cmd);
+
+        let tun_child = tun_cmd
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить tun2socks.exe: {e}"))?;
+        guard.tun_child = Some(tun_child);
+
+        configure_wintun_interface("sa05-tun").await?;
+        Ok(())
+    }
+
+    async fn stop_tun_locked(guard: &mut VpnInner) {
         if !guard.bypass_routes.is_empty() || guard.tun_child.is_some() {
             teardown_wintun_routes(&guard.bypass_routes);
             guard.bypass_routes.clear();
@@ -238,6 +306,14 @@ impl VpnController {
         if let Some(mut tun) = guard.tun_child.take() {
             let _ = tun.kill().await;
         }
+    }
+
+    async fn cleanup_locked(guard: &mut VpnInner) {
+        if guard.system_proxy_applied {
+            let _ = set_windows_system_proxy(None);
+            guard.system_proxy_applied = false;
+        }
+        Self::stop_tun_locked(guard).await;
         if let Some(mut xray) = guard.xray_child.take() {
             let _ = xray.kill().await;
         }

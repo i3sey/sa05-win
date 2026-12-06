@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::models::{PersistedAppState, SubscriptionProfile, SubscriptionState};
+use crate::models::{AutoStartMode, PersistedAppState, SubscriptionProfile, SubscriptionState};
 use crate::xray_config;
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -25,6 +25,44 @@ fn state_file_path() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("state.json"))
 }
 
+fn pending_subscription_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("pending_subscription.txt"))
+}
+
+/// Decodes raw bytes written by the NSIS installer (`pending_subscription.txt`)
+/// into a trimmed subscription link if non-empty.
+pub fn decode_pending_subscription_bytes(bytes: &[u8]) -> Option<String> {
+    let raw = if bytes.starts_with(&[0xFF, 0xFE]) || (bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes[1] == 0) {
+        let slice = if bytes.starts_with(&[0xFF, 0xFE]) {
+            &bytes[2..]
+        } else {
+            bytes
+        };
+        let units: Vec<u16> = slice
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        String::from_utf8_lossy(slice).into_owned()
+    };
+    let trimmed = raw.trim().trim_matches('\0').trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Reads and deletes the one-shot subscription URL staged by the installer, if any.
+pub fn take_pending_subscription_url() -> Option<String> {
+    let path = pending_subscription_path().ok()?;
+    let bytes = std::fs::read(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    decode_pending_subscription_bytes(&bytes)
+}
+
 pub fn load_persisted_state() -> PersistedAppState {
     let Ok(path) = state_file_path() else {
         return PersistedAppState::default();
@@ -32,7 +70,55 @@ pub fn load_persisted_state() -> PersistedAppState {
     let Ok(content) = std::fs::read_to_string(path) else {
         return PersistedAppState::default();
     };
-    serde_json::from_str(&content).unwrap_or_default()
+    parse_persisted_state_str(&content)
+}
+
+fn parse_persisted_state_str(content: &str) -> PersistedAppState {
+    let mut state: PersistedAppState = serde_json::from_str(content).unwrap_or_default();
+
+    // Migrate legacy single-mode `settings.vpnMode` ("tun" | "system_proxy") if toggle fields
+    // were not present yet in persisted JSON.
+    if let Ok(raw) = serde_json::from_str::<Value>(content) {
+        if let Some(settings_obj) = raw.get("settings").and_then(|s| s.as_object()) {
+            let has_new_fields = settings_obj.contains_key("tunEnabled")
+                || settings_obj.contains_key("systemProxyEnabled");
+            if !has_new_fields {
+                if let Some(legacy_mode) = settings_obj.get("vpnMode").and_then(|v| v.as_str()) {
+                    match legacy_mode {
+                        "tun" => {
+                            state.settings.tun_enabled = true;
+                            state.settings.system_proxy_enabled = false;
+                        }
+                        "system_proxy" => {
+                            state.settings.tun_enabled = false;
+                            state.settings.system_proxy_enabled = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            if !settings_obj.contains_key("autoStartMode")
+                && settings_obj
+                    .get("autoStart")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            {
+                state.settings.auto_start_mode = AutoStartMode::Normal;
+            }
+            state.settings.auto_start = state.settings.auto_start_mode != AutoStartMode::Off;
+        }
+    }
+
+    if !state.subscription.title.is_empty() {
+        let cleaned = decode_header_title(&state.subscription.title);
+        state.subscription.title = if cleaned.is_empty() {
+            "Подписка SA05".to_string()
+        } else {
+            cleaned
+        };
+    }
+    state
 }
 
 pub fn save_persisted_state(state: &PersistedAppState) -> Result<(), String> {
@@ -144,15 +230,68 @@ fn resolve_refreshed_active_profile_id(
     downloaded[0].id.clone()
 }
 
-fn decode_header_title(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(b64) = trimmed.strip_prefix("base64:") {
-        // Simple fallback if base64-encoded title is ever sent; otherwise return trimmed.
-        if !b64.is_empty() {
-            return trimmed.to_string();
+fn decode_base64_utf8(input: &str) -> Option<String> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    if cleaned.is_empty() || cleaned.len() % 4 == 1 {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity((cleaned.len() * 3) / 4);
+    for chunk in cleaned.chunks(4) {
+        let mut vals = [0u8; 4];
+        for (i, &b) in chunk.iter().enumerate() {
+            vals[i] = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' | b'-' => 62,
+                b'/' | b'_' => 63,
+                _ => return None,
+            };
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if chunk.len() >= 3 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if chunk.len() == 4 {
+            out.push((vals[2] << 6) | vals[3]);
         }
     }
-    trimmed.to_string()
+
+    String::from_utf8(out).ok()
+}
+
+fn looks_like_raw_link(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("sa05://")
+        || lower.starts_with("base64:")
+}
+
+fn decode_header_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if lower.starts_with("base64:") {
+        let b64 = trimmed[7..].trim();
+        decode_base64_utf8(b64).unwrap_or_default()
+    } else {
+        trimmed.to_string()
+    };
+
+    let clean = candidate.trim().to_string();
+    if clean.is_empty() || looks_like_raw_link(&clean) {
+        String::new()
+    } else {
+        clean
+    }
 }
 
 pub async fn fetch_subscription(
@@ -217,12 +356,7 @@ pub async fn fetch_subscription(
         .and_then(|v| v.to_str().ok())
         .map(decode_header_title)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            Url::parse(&url)
-                .ok()
-                .and_then(|u| u.host_str().map(|h| h.to_string()))
-                .unwrap_or_else(|| "Подписка SA05".to_string())
-        });
+        .unwrap_or_else(|| "Подписка SA05".to_string());
 
     let etag = headers
         .get("etag")
@@ -273,5 +407,73 @@ mod tests {
             Some("https://example.com/sub?token=abc")
         );
         assert!(parse_deep_link("sa05://add/http%3A%2F%2Fexample.com").is_none());
+    }
+
+    #[test]
+    fn decodes_base64_profile_title_and_rejects_raw_links() {
+        assert_eq!(decode_header_title("base64:U0EwNSBWUE4="), "SA05 VPN");
+        assert_eq!(
+            decode_header_title("base64:8J+agCDQnNC+0LkgVlBO"),
+            "🚀 Мой VPN"
+        );
+        assert_eq!(decode_header_title("base64:https"), "");
+        assert_eq!(
+            decode_header_title("base64:aHR0cHM6Ly9leGFtcGxlLmNvbS9zdWI="),
+            ""
+        );
+        assert_eq!(decode_header_title("https://example.com/sub"), "");
+        assert_eq!(decode_header_title("SA05 Custom"), "SA05 Custom");
+    }
+
+    #[test]
+    fn migrates_legacy_vpn_mode_to_toggles() {
+        let legacy_tun = r#"{"settings":{"vpnMode":"tun","minimizeToTray":true}}"#;
+        let parsed_tun = parse_persisted_state_str(legacy_tun);
+        assert!(parsed_tun.settings.tun_enabled);
+        assert!(!parsed_tun.settings.system_proxy_enabled);
+
+        let legacy_proxy = r#"{"settings":{"vpnMode":"system_proxy","minimizeToTray":true}}"#;
+        let parsed_proxy = parse_persisted_state_str(legacy_proxy);
+        assert!(!parsed_proxy.settings.tun_enabled);
+        assert!(parsed_proxy.settings.system_proxy_enabled);
+
+        let modern = r#"{"settings":{"tunEnabled":false,"systemProxyEnabled":false}}"#;
+        let parsed_modern = parse_persisted_state_str(modern);
+        assert!(!parsed_modern.settings.tun_enabled);
+        assert!(!parsed_modern.settings.system_proxy_enabled);
+        assert_eq!(parsed_modern.settings.auto_start_mode, AutoStartMode::Off);
+        assert!(parsed_modern.settings.auto_connect);
+    }
+
+    #[test]
+    fn migrates_legacy_auto_start_bool_and_preserves_mode() {
+        let legacy = r#"{"settings":{"autoStart":true}}"#;
+        let parsed = parse_persisted_state_str(legacy);
+        assert_eq!(parsed.settings.auto_start_mode, AutoStartMode::Normal);
+        assert!(parsed.settings.auto_start);
+
+        let modern = r#"{"settings":{"autoStartMode":"minimized","autoConnect":false}}"#;
+        let parsed_modern = parse_persisted_state_str(modern);
+        assert_eq!(parsed_modern.settings.auto_start_mode, AutoStartMode::Minimized);
+        assert!(parsed_modern.settings.auto_start);
+        assert!(!parsed_modern.settings.auto_connect);
+    }
+
+    #[test]
+    fn decodes_pending_subscription_utf8_and_utf16() {
+        assert_eq!(
+            decode_pending_subscription_bytes(b"  https://example.com/sub?a=1 \r\n"),
+            Some("https://example.com/sub?a=1".to_string())
+        );
+        assert_eq!(decode_pending_subscription_bytes(b"   \r\n"), None);
+
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for u in "sa05://add/https%3A%2F%2Fexample.com".encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(
+            decode_pending_subscription_bytes(&utf16),
+            Some("sa05://add/https%3A%2F%2Fexample.com".to_string())
+        );
     }
 }
