@@ -116,6 +116,8 @@ pub struct PersistedAppState {
     pub subscription: SubscriptionState,
     #[serde(default)]
     pub settings: AppSettings,
+    #[serde(default)]
+    pub last_update_check_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

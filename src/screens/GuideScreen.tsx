@@ -17,14 +17,17 @@ import {
   GamesRegular,
   GlobeRegular,
   LaptopRegular,
+  OpenRegular,
   PlugConnectedRegular,
   PowerRegular,
+  SendRegular,
   ServerRegular,
   SettingsRegular,
   ShieldCheckmarkRegular,
   ShieldLockRegular,
   WarningFilled,
 } from "@fluentui/react-icons";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   PersistedAppState,
   ProfilePorts,
@@ -36,6 +39,8 @@ interface GuideScreenProps {
   vpnStatus: VpnRuntimeStatus;
   profilePorts: ProfilePorts | null;
   isDark: boolean;
+  completedSteps: string[];
+  onCompleteStep: (stepId: string) => void;
   onToggleVpn: () => Promise<void>;
   onChangeToggles: (
     tunEnabled: boolean,
@@ -65,6 +70,8 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
   vpnStatus,
   profilePorts,
   isDark,
+  completedSteps,
+  onCompleteStep,
   onToggleVpn,
   onChangeToggles,
   onOpenHome,
@@ -93,6 +100,7 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
 
   const socksPort = vpnStatus.socksPort ?? profilePorts?.socksPort ?? 10808;
   const httpPort = vpnStatus.httpPort ?? profilePorts?.httpPort ?? 10809;
+  const telegramProxyUrl = `https://t.me/socks?server=127.0.0.1&port=${socksPort}`;
 
   const isCoreRunning = vpnStatus.status === "connected";
   const isTransitioning =
@@ -247,7 +255,10 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
       title: "Открыть YouTube и сайты в браузере",
       subtitle: "Поставите расширение, включение в 1 клик",
       buttonLabel: "Настроить браузер",
-      onClick: onOpenBrowser,
+      onClick: () => {
+        onCompleteStep("browser");
+        onOpenBrowser();
+      },
     },
     {
       id: "discord",
@@ -255,15 +266,22 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
       title: "Починить Discord (чат и голос)",
       subtitle: "Автоматическая настройка, без VPN на весь ПК",
       buttonLabel: "Открыть Drover",
-      onClick: onOpenDrover,
+      onClick: () => {
+        onCompleteStep("discord");
+        onOpenDrover();
+      },
     },
     {
-      id: "tun",
-      icon: <ShieldLockRegular style={{ fontSize: 18 }} />,
-      title: "Включить VPN для всех программ сразу",
-      subtitle: "Если не хочется настраивать каждую отдельно",
-      buttonLabel: "Включить TUN на Главной",
-      onClick: onOpenHome,
+      id: "telegram",
+      icon: <SendRegular style={{ fontSize: 18 }} />,
+      title: "Подключить Telegram через прокси",
+      subtitle: `Добавление SOCKS5 (127.0.0.1:${socksPort}) в 1 клик`,
+      buttonLabel: "Добавить прокси в Telegram",
+      external: true,
+      onClick: () => {
+        onCompleteStep("telegram");
+        void openUrl(telegramProxyUrl);
+      },
     },
   ];
 
@@ -414,13 +432,32 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
               </div>
             </div>
 
-            <Button
-              appearance="secondary"
-              style={{ flexShrink: 0 }}
-              onClick={item.onClick}
-            >
-              {item.buttonLabel}
-            </Button>
+            {completedSteps.includes(item.id) ? (
+              <span
+                title="Готово"
+                aria-label="Готово"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                  paddingRight: 4,
+                  color: isDark ? "#54D17A" : "#107C10",
+                }}
+              >
+                <CheckmarkCircleFilled style={{ fontSize: 22 }} />
+              </span>
+            ) : (
+              <Button
+                appearance="secondary"
+                style={{ flexShrink: 0 }}
+                icon={"external" in item && item.external ? <OpenRegular /> : undefined}
+                iconPosition="after"
+                onClick={item.onClick}
+              >
+                {item.buttonLabel}
+              </Button>
+            )}
           </div>
         ))}
       </div>
@@ -808,12 +845,22 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
             </div>
 
             {/* Advanced Proxy Parameters */}
-            <Text
-              size={200}
-              style={{ color: tokens.colorNeutralForeground3 }}
-            >
-              Если в настройках нужной программы (например, Telegram или qBittorrent) есть пункт «Прокси», укажите прокси в нужной программе без логина и пароля:
-            </Text>
+            <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
+              <Text
+                size={200}
+                style={{ color: tokens.colorNeutralForeground3 }}
+              >
+                Если в настройках нужной программы (например, Spotify или Telegram) есть пункт «Прокси», укажите прокси без логина и пароля:
+              </Text>
+              <Button
+                size="small"
+                appearance="secondary"
+                icon={<SendRegular />}
+                onClick={() => void openUrl(telegramProxyUrl)}
+              >
+                Добавить в Telegram
+              </Button>
+            </div>
 
             <div className="browser-copy-grid">
               {copyItems.map((item) => {
@@ -884,6 +931,91 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
           </div>
         )}
       </Card>
+
+      {/* Non-recommended alternative separated at the bottom */}
+      <div
+        className="col-gap"
+        style={{
+          gap: 8,
+          marginTop: 4,
+          paddingTop: 12,
+          borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+        }}
+      >
+        <Text
+          size={200}
+          style={{
+            color: tokens.colorNeutralForeground3,
+            paddingLeft: 2,
+          }}
+        >
+          Альтернатива (не рекомендуется)
+        </Text>
+
+        <div
+          className="win11-settings-row"
+          style={{
+            backgroundColor: tokens.colorNeutralBackground2,
+            border: `1px solid ${tokens.colorNeutralStroke2}`,
+          }}
+        >
+          <div className="row-gap" style={{ gap: 12, minWidth: 0 }}>
+            <span
+              style={{
+                display: "inline-flex",
+                color: tokens.colorNeutralForeground3,
+                flexShrink: 0,
+              }}
+            >
+              <ShieldLockRegular style={{ fontSize: 18 }} />
+            </span>
+            <div className="col-gap" style={{ gap: 1, minWidth: 0 }}>
+              <Text
+                weight="semibold"
+                size={300}
+                style={{ color: tokens.colorNeutralForeground2 }}
+              >
+                Включить VPN для всех программ сразу
+              </Text>
+              <Text
+                size={200}
+                style={{ color: tokens.colorNeutralForeground3 }}
+              >
+                Если не хочется настраивать программы по отдельности • может
+                повышать пинг в играх
+              </Text>
+            </div>
+          </div>
+
+          {completedSteps.includes("tun") ? (
+            <span
+              title="Готово"
+              aria-label="Готово"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                paddingRight: 4,
+                color: isDark ? "#54D17A" : "#107C10",
+              }}
+            >
+              <CheckmarkCircleFilled style={{ fontSize: 22 }} />
+            </span>
+          ) : (
+            <Button
+              appearance="subtle"
+              style={{ flexShrink: 0 }}
+              onClick={() => {
+                onCompleteStep("tun");
+                onOpenHome();
+              }}
+            >
+              Включить TUN на Главной
+            </Button>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

@@ -266,7 +266,7 @@ pub async fn fetch_subscription(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .user_agent("SA05-Win/0.1.0")
+        .user_agent("SA05-Win/0.1.1")
         .build()
         .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
 

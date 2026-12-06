@@ -42,6 +42,7 @@ export interface AppSettings {
 export interface PersistedAppState {
   subscription: SubscriptionState;
   settings: AppSettings;
+  lastUpdateCheckAt: number;
 }
 
 export type VpnConnectionStatus =

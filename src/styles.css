@@ -40,8 +40,8 @@ body,
 }
 
 .nav-rail {
-  width: 228px;
-  min-width: 228px;
+  width: 238px;
+  min-width: 238px;
   display: flex;
   flex-direction: column;
   padding: 18px 12px 14px 12px;

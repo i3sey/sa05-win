@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Button,
   FluentProvider,
+  MessageBar,
+  MessageBarActions,
+  MessageBarBody,
   Spinner,
   Text,
   Theme,
@@ -10,7 +14,11 @@ import {
   webLightTheme,
 } from "@fluentui/react-components";
 import {
+  AppsRegular,
+  ArrowDownloadRegular,
+  ArrowLeftRegular,
   CompassNorthwestRegular,
+  DismissRegular,
   GlobeRegular,
   HomeRegular,
   PlugConnectedRegular,
@@ -28,6 +36,7 @@ import { DroverScreen } from "./screens/DroverScreen";
 import { GuideScreen } from "./screens/GuideScreen";
 import { HomeScreen } from "./screens/HomeScreen";
 import { HostsScreen } from "./screens/HostsScreen";
+import { OtherAppsScreen } from "./screens/OtherAppsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import {
   AppRelease,
@@ -43,7 +52,15 @@ import {
   XrayHost,
 } from "./types";
 
-type NavTab = "home" | "browser" | "drover" | "diagnostics" | "hosts" | "settings" | "guide";
+type NavTab =
+  | "home"
+  | "browser"
+  | "drover"
+  | "apps"
+  | "diagnostics"
+  | "hosts"
+  | "settings"
+  | "guide";
 
 function useSystemDark(): boolean {
   const [dark, setDark] = useState(
@@ -72,19 +89,28 @@ export const App: React.FC = () => {
     errorMessage: null,
   });
   const [tab, setTab] = useState<NavTab>("home");
+  const [completedGuideSteps, setCompletedGuideSteps] = useState<string[]>([]);
+  const [fromGuide, setFromGuide] = useState(false);
   const [pendingSubUrl, setPendingSubUrl] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<AppRelease | null>(
+    null
+  );
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [installingBannerUpdate, setInstallingBannerUpdate] = useState(false);
   const systemDark = useSystemDark();
 
   const loadInitial = useCallback(async () => {
-    const [state, vpn, ports, pendingUrl] = await Promise.all([
+    const [state, vpn, ports, pendingUrl, availUpdate] = await Promise.all([
       invoke<PersistedAppState>("get_app_state"),
       invoke<VpnRuntimeStatus>("get_vpn_status"),
       invoke<ProfilePorts | null>("get_profile_ports"),
       invoke<string | null>("take_pending_subscription"),
+      invoke<AppRelease | null>("get_available_update"),
     ]);
     setAppState(state);
     setVpnStatus(vpn);
     setProfilePorts(ports);
+    setAvailableUpdate(availUpdate);
 
     if (pendingUrl) {
       const alreadyAuthorized =
@@ -127,20 +153,45 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Listen for sa05://add/... deep links
+  // Listen for sa05://add/... deep links and background update notifications
   useEffect(() => {
-    const unlistenPromise = listen<string>(
+    const unlistenDeepLink = listen<string>(
       "subscription://deep-link",
       async (event) => {
         const next = await invoke<PersistedAppState>("import_subscription", {
           rawUrl: event.payload,
           force: true,
         });
-        setAppState(next);
+        setAppState((prev) => {
+          const wasAuth =
+            Boolean(prev?.subscription.url) &&
+            (prev?.subscription.profiles.length ?? 0) > 0;
+          if (!wasAuth) {
+            setTab("guide");
+          }
+          return next;
+        });
+      }
+    );
+    const unlistenUpdate = listen<AppRelease | null>(
+      "app://update-available",
+      (event) => {
+        setAvailableUpdate(event.payload);
+        if (event.payload?.isNewer) {
+          setUpdateBannerDismissed(false);
+        }
+      }
+    );
+    const unlistenState = listen<PersistedAppState>(
+      "app://persisted-state-changed",
+      (event) => {
+        setAppState(event.payload);
       }
     );
     return () => {
-      void unlistenPromise.then((fn) => fn());
+      void unlistenDeepLink.then((fn) => fn());
+      void unlistenUpdate.then((fn) => fn());
+      void unlistenState.then((fn) => fn());
     };
   }, []);
 
@@ -201,6 +252,7 @@ export const App: React.FC = () => {
     appState.subscription.profiles.length > 0;
 
   const handleImportSub = async (rawUrl: string) => {
+    const wasAuthorized = isAuthorized;
     const next = await invoke<PersistedAppState>("import_subscription", {
       rawUrl,
       force: true,
@@ -208,6 +260,10 @@ export const App: React.FC = () => {
     setPendingSubUrl(null);
     setAppState(next);
     setProfilePorts(await invoke<ProfilePorts | null>("get_profile_ports"));
+    if (!wasAuthorized) {
+      setFromGuide(false);
+      setTab("guide");
+    }
   };
 
   const handleRefreshSub = async () => {
@@ -228,7 +284,25 @@ export const App: React.FC = () => {
     const next = await invoke<PersistedAppState>("logout_subscription");
     setAppState(next);
     setProfilePorts(null);
+    setCompletedGuideSteps([]);
+    setFromGuide(false);
     setVpnStatus(await invoke<VpnRuntimeStatus>("get_vpn_status"));
+  };
+
+  const selectTabFromNav = (nextTab: NavTab) => {
+    setFromGuide(false);
+    setTab(nextTab);
+  };
+
+  const openTabFromGuide = (nextTab: NavTab) => {
+    setFromGuide(true);
+    setTab(nextTab);
+  };
+
+  const markGuideStepCompleted = (stepId: string) => {
+    setCompletedGuideSteps((prev) =>
+      prev.includes(stepId) ? prev : [...prev, stepId]
+    );
   };
 
   const handleToggleVpn = async () => {
@@ -266,6 +340,7 @@ export const App: React.FC = () => {
     { id: "home", label: "Главная", icon: <HomeRegular /> },
     { id: "browser", label: "Браузер", icon: <CompassNorthwestRegular /> },
     { id: "drover", label: "Drover (Discord)", icon: <PlugConnectedRegular /> },
+    { id: "apps", label: "Другие приложения", icon: <AppsRegular /> },
     { id: "diagnostics", label: "Диагностика", icon: <PulseRegular /> },
     { id: "hosts", label: "Хосты", icon: <GlobeRegular /> },
     { id: "settings", label: "Настройки", icon: <SettingsRegular /> },
@@ -275,40 +350,47 @@ export const App: React.FC = () => {
     if (vpnStatus.tunEnabled && vpnStatus.systemProxyEnabled) {
       return "TUN + Прокси";
     }
-    if (vpnStatus.tunEnabled) return "TUN";
-    if (vpnStatus.systemProxyEnabled) return "Прокси";
-    return vpnStatus.socksPort ? `Ядро :${vpnStatus.socksPort}` : "Только ядро";
+    if (vpnStatus.tunEnabled) return "TUN (Wintun)";
+    if (vpnStatus.systemProxyEnabled) return "Системный прокси";
+    return vpnStatus.socksPort
+      ? `Ядро • порт ${vpnStatus.socksPort}`
+      : "Только ядро";
   })();
 
   const statusMeta = (() => {
     switch (vpnStatus.status) {
       case "connected":
         return {
-          label: `Xray Core: активен (${activeModeShort})`,
+          title: "Xray Core: активен",
+          detail: activeModeShort,
           dotColor: isDark ? "#54D17A" : "#107C10",
           pulsing: false,
         };
       case "connecting":
         return {
-          label: "Xray Core: запуск...",
+          title: "Xray Core: запуск...",
+          detail: null,
           dotColor: tokens.colorBrandForeground1,
           pulsing: true,
         };
       case "disconnecting":
         return {
-          label: "Xray Core: остановка...",
+          title: "Xray Core: остановка...",
+          detail: null,
           dotColor: isDark ? "#F7C948" : "#CA5010",
           pulsing: true,
         };
       case "error":
         return {
-          label: "Xray Core: ошибка",
+          title: "Xray Core: ошибка",
+          detail: null,
           dotColor: isDark ? "#F47067" : "#C50F1F",
           pulsing: false,
         };
       default:
         return {
-          label: "Xray Core: ожидание",
+          title: "Xray Core: ожидание",
+          detail: null,
           dotColor: isDark ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.28)",
           pulsing: false,
         };
@@ -362,7 +444,7 @@ export const App: React.FC = () => {
                   type="button"
                   data-active={active}
                   className="nav-item"
-                  onClick={() => setTab(item.id)}
+                  onClick={() => selectTabFromNav(item.id)}
                   style={{
                     fontWeight: active ? 600 : 400,
                     backgroundColor: active
@@ -392,7 +474,28 @@ export const App: React.FC = () => {
                   >
                     {item.icon}
                   </span>
-                  <span>{item.label}</span>
+                  <span
+                    style={{
+                      flex: 1,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {item.label}
+                  </span>
+                  {item.id === "settings" && availableUpdate?.isNewer && (
+                    <span
+                      title={`Доступно обновление ${availableUpdate.versionName}`}
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: 9999,
+                        backgroundColor: tokens.colorBrandForeground1,
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
                 </button>
               );
             })}
@@ -403,7 +506,7 @@ export const App: React.FC = () => {
               type="button"
               data-active={tab === "guide"}
               className="nav-help-btn"
-              onClick={() => setTab("guide")}
+              onClick={() => selectTabFromNav("guide")}
               style={{
                 backgroundColor:
                   tab === "guide"
@@ -458,15 +561,36 @@ export const App: React.FC = () => {
                       : "none",
                 }}
               />
-              <Text
-                size={200}
-                style={{
-                  color: tokens.colorNeutralForeground2,
-                  fontWeight: 500,
-                }}
+              <div
+                className="col-gap"
+                style={{ gap: 1, minWidth: 0, flex: 1 }}
               >
-                {statusMeta.label}
-              </Text>
+                <Text
+                  size={200}
+                  style={{
+                    color: tokens.colorNeutralForeground2,
+                    fontWeight: 500,
+                    whiteSpace: "nowrap",
+                    lineHeight: 1.25,
+                  }}
+                >
+                  {statusMeta.title}
+                </Text>
+                {statusMeta.detail && (
+                  <Text
+                    size={200}
+                    style={{
+                      color: tokens.colorNeutralForeground3,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      lineHeight: 1.2,
+                    }}
+                  >
+                    {statusMeta.detail}
+                  </Text>
+                )}
+              </div>
             </div>
 
             <Text
@@ -476,11 +600,74 @@ export const App: React.FC = () => {
                 color: tokens.colorNeutralForeground3,
               }}
             >
-              v0.1.0 • Xray Core
+              v0.1.1 • Xray Core
             </Text>
           </nav>
 
           <main className="content-pane">
+            {availableUpdate?.isNewer && !updateBannerDismissed && (
+              <div className="content-inner" style={{ marginBottom: 10 }}>
+                <MessageBar intent="info" style={{ borderRadius: 8 }}>
+                  <MessageBarBody>
+                    Доступно обновление <b>SA05 {availableUpdate.versionName}</b>
+                  </MessageBarBody>
+                  <MessageBarActions
+                    containerAction={
+                      <Button
+                        aria-label="Скрыть"
+                        appearance="transparent"
+                        icon={<DismissRegular />}
+                        onClick={() => setUpdateBannerDismissed(true)}
+                      />
+                    }
+                  >
+                    {availableUpdate.assetUrl ? (
+                      <Button
+                        size="small"
+                        appearance="primary"
+                        disabled={installingBannerUpdate}
+                        icon={
+                          installingBannerUpdate ? (
+                            <Spinner size="tiny" />
+                          ) : (
+                            <ArrowDownloadRegular />
+                          )
+                        }
+                        onClick={async () => {
+                          setInstallingBannerUpdate(true);
+                          try {
+                            await invoke<void>("install_update", {
+                              assetUrl: availableUpdate.assetUrl,
+                              assetName: availableUpdate.assetName,
+                            });
+                          } finally {
+                            setInstallingBannerUpdate(false);
+                          }
+                        }}
+                      >
+                        Установить
+                      </Button>
+                    ) : (
+                      <Button size="small" onClick={() => setTab("settings")}>
+                        Подробнее
+                      </Button>
+                    )}
+                  </MessageBarActions>
+                </MessageBar>
+              </div>
+            )}
+            {fromGuide && tab !== "guide" && (
+              <div className="content-inner" style={{ marginBottom: 10 }}>
+                <Button
+                  appearance="subtle"
+                  size="small"
+                  icon={<ArrowLeftRegular />}
+                  onClick={() => selectTabFromNav("guide")}
+                >
+                  Назад к быстрому старту
+                </Button>
+              </div>
+            )}
             <div key={tab} className="content-inner page-enter">
               {tab === "guide" && (
                 <GuideScreen
@@ -488,11 +675,13 @@ export const App: React.FC = () => {
                   vpnStatus={vpnStatus}
                   profilePorts={profilePorts}
                   isDark={isDark}
+                  completedSteps={completedGuideSteps}
+                  onCompleteStep={markGuideStepCompleted}
                   onToggleVpn={handleToggleVpn}
                   onChangeToggles={handleChangeToggles}
-                  onOpenHome={() => setTab("home")}
-                  onOpenBrowser={() => setTab("browser")}
-                  onOpenDrover={() => setTab("drover")}
+                  onOpenHome={() => openTabFromGuide("home")}
+                  onOpenBrowser={() => openTabFromGuide("browser")}
+                  onOpenDrover={() => openTabFromGuide("drover")}
                 />
               )}
               {tab === "home" && (
@@ -505,12 +694,18 @@ export const App: React.FC = () => {
                   onSelectProfile={handleSelectProfile}
                   onRefreshSub={handleRefreshSub}
                   onChangeToggles={handleChangeToggles}
-                  onOpenBrowser={() => setTab("browser")}
-                  onOpenDrover={() => setTab("drover")}
                 />
               )}
               {tab === "browser" && (
                 <BrowserScreen
+                  isDark={isDark}
+                  vpnStatus={vpnStatus}
+                  profilePorts={profilePorts}
+                  onToggleVpn={handleToggleVpn}
+                />
+              )}
+              {tab === "apps" && (
+                <OtherAppsScreen
                   isDark={isDark}
                   vpnStatus={vpnStatus}
                   profilePorts={profilePorts}
@@ -580,6 +775,7 @@ export const App: React.FC = () => {
               {tab === "settings" && (
                 <SettingsScreen
                   appState={appState}
+                  initialRelease={availableUpdate}
                   onUpdateSettings={handleUpdateSettings}
                   onGetAutoStartStatus={() =>
                     invoke<AutoStartStatus>("get_autostart_status")

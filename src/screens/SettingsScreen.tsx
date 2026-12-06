@@ -39,6 +39,7 @@ import {
 
 interface SettingsScreenProps {
   appState: PersistedAppState;
+  initialRelease?: AppRelease | null;
   onUpdateSettings: (settings: AppSettings) => Promise<void>;
   onGetAutoStartStatus: () => Promise<AutoStartStatus>;
   onImportSub: (url: string) => Promise<void>;
@@ -50,6 +51,7 @@ interface SettingsScreenProps {
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   appState,
+  initialRelease = null,
   onUpdateSettings,
   onGetAutoStartStatus,
   onImportSub,
@@ -58,7 +60,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onCheckUpdates,
   onInstallUpdate,
 }) => {
-  const { settings, subscription } = appState;
+  const { settings, subscription, lastUpdateCheckAt } = appState;
   const [subUrl, setSubUrl] = useState(subscription.url);
   const [subBusy, setSubBusy] = useState(false);
   const [subMsg, setSubMsg] = useState<string | null>(null);
@@ -73,8 +75,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const [checkingUpd, setCheckingUpd] = useState(false);
   const [installingUpd, setInstallingUpd] = useState(false);
-  const [release, setRelease] = useState<AppRelease | null>(null);
+  const [release, setRelease] = useState<AppRelease | null>(initialRelease);
   const [updError, setUpdError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialRelease && (!release || initialRelease.tagName !== release.tagName)) {
+      setRelease(initialRelease);
+    }
+  }, [initialRelease, release]);
 
   useEffect(() => {
     void onGetProcesses().then(setProcesses);
@@ -537,7 +545,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 size={200}
                 style={{ color: tokens.colorNeutralForeground3 }}
               >
-                Репозиторий: {settings.updateRepo}
+                Репозиторий: {settings.updateRepo} • Автопроверка раз в 3 дня
+                {lastUpdateCheckAt > 0
+                  ? ` • Проверено: ${new Date(
+                      lastUpdateCheckAt * 1000
+                    ).toLocaleString("ru-RU", {
+                      day: "2-digit",
+                      month: "2-digit",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}`
+                  : ""}
               </Text>
             </div>
             <Button

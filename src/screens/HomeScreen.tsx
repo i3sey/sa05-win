@@ -15,14 +15,9 @@ import {
 import {
   ArrowSyncRegular,
   CalendarClockRegular,
-  CheckmarkRegular,
-  CompassNorthwestRegular,
-  CopyRegular,
   GlobeRegular,
-  PlugConnectedRegular,
   PlugDisconnectedRegular,
   PowerRegular,
-  ServerRegular,
   ShieldCheckmarkFilled,
   ShieldLockRegular,
 } from "@fluentui/react-icons";
@@ -53,8 +48,6 @@ interface HomeScreenProps {
     tunEnabled: boolean,
     systemProxyEnabled: boolean
   ) => Promise<void>;
-  onOpenBrowser: () => void;
-  onOpenDrover: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -66,13 +59,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onSelectProfile,
   onRefreshSub,
   onChangeToggles,
-  onOpenBrowser,
-  onOpenDrover,
 }) => {
   const [busyVpn, setBusyVpn] = useState(false);
   const [busySub, setBusySub] = useState(false);
   const [busyToggles, setBusyToggles] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const { subscription, settings } = appState;
@@ -88,8 +78,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const effectiveSocksPort =
     vpnStatus.socksPort ?? profilePorts?.socksPort ?? null;
-  const effectiveHttpPort =
-    vpnStatus.httpPort ?? profilePorts?.httpPort ?? null;
 
   const activeTun = isConnected ? vpnStatus.tunEnabled : settings.tunEnabled;
   const activeProxy = isConnected
@@ -143,15 +131,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     } finally {
       setBusyToggles(false);
     }
-  };
-
-  const copyText = (key: string, value: string) => {
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopiedKey(key);
-      window.setTimeout(() => {
-        setCopiedKey((prev) => (prev === key ? null : prev));
-      }, 1500);
-    });
   };
 
   const subscriptionLabel = cleanSubscriptionTitle(subscription.title);
@@ -371,7 +350,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div className="col-gap" style={{ gap: 2, minWidth: 0 }}>
               <Title3 style={{ lineHeight: 1.2 }}>{heroTitle}</Title3>
               <Text
-                size={200}
+                size={300}
                 style={{ color: tokens.colorNeutralForeground3 }}
               >
                 {isConnected
@@ -569,7 +548,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             })}
           </div>
 
-          {/* Core-only & Local Proxy Ports Info (flat divider, no nested card) */}
+          {/* Core-only mode note */}
           <div
             style={{
               paddingTop: 10,
@@ -577,111 +556,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
             }}
           >
-            <div className="col-gap" style={{ gap: 6 }}>
-              <div
-                className="row-between"
-                style={{ flexWrap: "wrap", gap: 8 }}
+            {isCoreOnly ? (
+              <Text
+                size={300}
+                style={{
+                  color: tokens.colorNeutralForeground3,
+                  lineHeight: 1.45,
+                  display: "block",
+                }}
               >
-                <div className="row-gap" style={{ gap: 7 }}>
-                  <ServerRegular
-                    style={{
-                      fontSize: 16,
-                      color: tokens.colorBrandForeground1,
-                    }}
-                  />
-                  <Text weight="semibold" size={200}>
-                    Локальное ядро Xray (порты прокси)
-                  </Text>
-                </div>
-
-                {effectiveSocksPort && (
-                  <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
-                    <Button
-                      size="small"
-                      appearance="secondary"
-                      icon={
-                        copiedKey === "socks" ? (
-                          <CheckmarkRegular />
-                        ) : (
-                          <CopyRegular />
-                        )
-                      }
-                      onClick={() =>
-                        copyText("socks", `socks5://127.0.0.1:${effectiveSocksPort}`)
-                      }
-                    >
-                      SOCKS5: 127.0.0.1:{effectiveSocksPort}
-                    </Button>
-                    {effectiveHttpPort && (
-                      <Button
-                        size="small"
-                        appearance="secondary"
-                        icon={
-                          copiedKey === "http" ? (
-                            <CheckmarkRegular />
-                          ) : (
-                            <CopyRegular />
-                          )
-                        }
-                        onClick={() =>
-                          copyText("http", `http://127.0.0.1:${effectiveHttpPort}`)
-                        }
-                      >
-                        HTTP: 127.0.0.1:{effectiveHttpPort}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {isCoreOnly ? (
-                <div
-                  className="row-between"
-                  style={{ flexWrap: "wrap", gap: 14, alignItems: "center" }}
-                >
-                  <Text
-                    size={200}
-                    style={{
-                      color: tokens.colorNeutralForeground3,
-                      lineHeight: 1.4,
-                      flex: 1,
-                      minWidth: 260,
-                    }}
-                  >
-                    <b style={{ color: tokens.colorNeutralForeground2 }}>
-                      Режим «Только ядро»:
-                    </b>{" "}
-                    Xray открывает локальный прокси без перехвата всей системы и
-                    игр — направляйте браузер и нужные программы точечно.
-                  </Text>
-                  <div className="row-gap" style={{ gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
-                    <Button
-                      size="small"
-                      appearance="secondary"
-                      icon={<CompassNorthwestRegular />}
-                      onClick={onOpenBrowser}
-                    >
-                      Настроить браузер
-                    </Button>
-                    <Button
-                      size="small"
-                      appearance="secondary"
-                      icon={<PlugConnectedRegular />}
-                      onClick={onOpenDrover}
-                    >
-                      Discord (Drover)
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <Text
-                  size={200}
-                  style={{ color: tokens.colorNeutralForeground3 }}
-                >
-                  Выключите оба тумблера выше, чтобы оставить только локальное ядро Xray и направлять программы точечно.
-                </Text>
-              )}
-            </div>
+                <b style={{ color: tokens.colorNeutralForeground2 }}>
+                  Режим «Только ядро»:
+                </b>{" "}
+                Xray открывает локальный прокси без перехвата всей системы и
+                игр — направляйте браузер, Discord и нужные программы точечно.
+              </Text>
+            ) : (
+              <Text
+                size={300}
+                style={{
+                  color: tokens.colorNeutralForeground3,
+                  lineHeight: 1.45,
+                  display: "block",
+                }}
+              >
+                Выключите оба тумблера выше, чтобы оставить только локальное ядро Xray и направлять программы точечно.
+              </Text>
+            )}
           </div>
         </div>
       </Card>

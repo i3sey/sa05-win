@@ -638,7 +638,7 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
         )}
       </div>
 
-      {/* Collapsible Expander: Proxy settings for Telegram, Steam, qBittorrent, etc. */}
+      {/* Collapsible Expander: Proxy settings for Telegram, Spotify, Steam, etc. */}
       <Card
         className="win11-card win11-card-compact"
         style={rowSurface}
@@ -754,7 +754,16 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
               }}
             >
               Telegram: Настройки → Продвинутые → Тип соединения →{" "}
-              <b>SOCKS5</b>.
+              <b>SOCKS5</b> или{" "}
+              <Link
+                inline
+                onClick={() =>
+                  void openUrl(`https://t.me/socks?server=127.0.0.1&port=${socksPort}`)
+                }
+              >
+                добавить в 1 клик
+              </Link>
+              .
             </Text>
           </div>
         )}

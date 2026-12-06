@@ -32,6 +32,7 @@ pub struct SharedState {
     ping: Arc<PingEngine>,
     tray_toggle_item: std::sync::Mutex<Option<MenuItem<tauri::Wry>>>,
     pending_subscription_url: Mutex<Option<String>>,
+    available_update: Mutex<Option<AppRelease>>,
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -458,14 +459,39 @@ async fn get_running_processes() -> Result<Vec<ProcessItem>, String> {
     Ok(list_running_processes())
 }
 
-#[tauri::command]
-async fn check_for_updates(
-    app: AppHandle,
-    state: State<'_, SharedState>,
-) -> Result<AppRelease, String> {
+async fn perform_update_check(app: &AppHandle) -> Result<AppRelease, String> {
+    let state = app.state::<SharedState>();
     let repo = state.persisted.lock().await.settings.update_repo.clone();
     let current = app.package_info().version.to_string();
-    updater::check_latest_release(&repo, &current).await
+    let release = updater::check_latest_release(&repo, &current).await?;
+
+    let updated_state = {
+        let mut guard = state.persisted.lock().await;
+        guard.last_update_check_at = updater::current_unix_secs();
+        let _ = subscription::save_persisted_state(&guard);
+        guard.clone()
+    };
+    let _ = app.emit("app://persisted-state-changed", &updated_state);
+
+    let next_available = if release.is_newer {
+        Some(release.clone())
+    } else {
+        None
+    };
+    *state.available_update.lock().await = next_available.clone();
+    let _ = app.emit("app://update-available", &next_available);
+
+    Ok(release)
+}
+
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> Result<AppRelease, String> {
+    perform_update_check(&app).await
+}
+
+#[tauri::command]
+async fn get_available_update(state: State<'_, SharedState>) -> Result<Option<AppRelease>, String> {
+    Ok(state.available_update.lock().await.clone())
 }
 
 #[tauri::command]
@@ -513,6 +539,7 @@ pub fn run() {
         ping: Arc::new(PingEngine::default()),
         tray_toggle_item: std::sync::Mutex::new(None),
         pending_subscription_url: Mutex::new(pending_subscription_url),
+        available_update: Mutex::new(None),
     };
 
     let app = tauri::Builder::default()
@@ -671,6 +698,30 @@ pub fn run() {
                 });
             }
 
+            // Periodic automatic update check (every 3 days)
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                    loop {
+                        let (last_check, repo_non_empty) = {
+                            let state = handle.state::<SharedState>();
+                            let guard = state.persisted.lock().await;
+                            (
+                                guard.last_update_check_at,
+                                !guard.settings.update_repo.trim().is_empty(),
+                            )
+                        };
+                        if repo_non_empty
+                            && updater::is_auto_check_due(last_check, updater::current_unix_secs())
+                        {
+                            let _ = perform_update_check(&handle).await;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+                    }
+                });
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -717,6 +768,7 @@ pub fn run() {
             run_diagnostics,
             get_running_processes,
             check_for_updates,
+            get_available_update,
             install_update,
             apply_window_theme,
         ])

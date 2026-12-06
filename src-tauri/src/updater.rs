@@ -4,6 +4,19 @@ use serde_json::Value;
 
 use crate::models::AppRelease;
 
+pub const AUTO_UPDATE_INTERVAL_SECS: i64 = 3 * 24 * 60 * 60;
+
+pub fn current_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn is_auto_check_due(last_check_at: i64, now_secs: i64) -> bool {
+    last_check_at <= 0 || now_secs.saturating_sub(last_check_at) >= AUTO_UPDATE_INTERVAL_SECS
+}
+
 pub async fn check_latest_release(repo: &str, current_version: &str) -> Result<AppRelease, String> {
     let clean_repo = repo.trim().trim_matches('/');
     if !clean_repo.contains('/') {
@@ -13,7 +26,7 @@ pub async fn check_latest_release(repo: &str, current_version: &str) -> Result<A
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("SA05-Win/0.1.0")
+        .user_agent("SA05-Win/0.1.1")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -107,7 +120,7 @@ pub async fn download_and_launch_installer(asset_url: &str, asset_name: &str) ->
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
-        .user_agent("SA05-Win/0.1.0")
+        .user_agent("SA05-Win/0.1.1")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -160,4 +173,19 @@ fn compare_semver(a: &str, b: &str) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_three_day_update_interval() {
+        let now = 1_700_000_000;
+        assert!(is_auto_check_due(0, now));
+        assert!(!is_auto_check_due(now - 60, now));
+        assert!(!is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS + 1, now));
+        assert!(is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS, now));
+        assert!(is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS - 3600, now));
+    }
 }
