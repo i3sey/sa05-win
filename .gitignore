@@ -1,0 +1,14 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+
+# Large downloaded binaries (re-fetched or placed in src-tauri/resources/)
+src-tauri/resources/*.exe
+src-tauri/resources/*.dll
+src-tauri/resources/*.dat
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

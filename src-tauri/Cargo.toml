@@ -1,0 +1,32 @@
+[package]
+name = "sa05-win"
+version = "0.1.0"
+description = "SA05 Xray VPN client for Windows 11"
+authors = ["SA05"]
+edition = "2021"
+
+[lib]
+name = "sa05_win_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+sha2 = "0.10"
+url = "2"
+percent-encoding = "2"
+thiserror = "2"
+directories = "6"
+sysinfo = "0.33"
+window-vibrancy = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
