@@ -256,6 +256,14 @@ fn decode_header_title(raw: &str) -> String {
     }
 }
 
+pub fn is_subscription_refresh_due(sub: &SubscriptionState, now_unix: i64) -> bool {
+    if !sub.is_authorized() {
+        return false;
+    }
+    let hours = sub.update_interval_hours.unwrap_or(24).clamp(1, 24 * 30) as i64;
+    now_unix - sub.updated_at >= hours * 3600
+}
+
 pub async fn fetch_subscription(
     raw_url: &str,
     previous: &SubscriptionState,
@@ -266,7 +274,7 @@ pub async fn fetch_subscription(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .user_agent("SA05-Win/0.1.1")
+        .user_agent(concat!("SA05-Win/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
 
@@ -419,5 +427,26 @@ mod tests {
         assert_eq!(parsed_modern.settings.auto_start_mode, AutoStartMode::Minimized);
         assert!(parsed_modern.settings.auto_start);
         assert!(!parsed_modern.settings.auto_connect);
+    }
+
+    #[test]
+    fn checks_subscription_refresh_interval() {
+        let mut sub = SubscriptionState {
+            url: "https://example.com/sub".into(),
+            profiles: vec![SubscriptionProfile {
+                id: "1".into(),
+                remarks: "A".into(),
+                json: "{}".into(),
+            }],
+            updated_at: 100_000,
+            update_interval_hours: Some(6),
+            ..Default::default()
+        };
+        assert!(!is_subscription_refresh_due(&sub, 100_000 + 5 * 3600));
+        assert!(is_subscription_refresh_due(&sub, 100_000 + 6 * 3600));
+
+        sub.update_interval_hours = None;
+        assert!(!is_subscription_refresh_due(&sub, 100_000 + 23 * 3600));
+        assert!(is_subscription_refresh_due(&sub, 100_000 + 24 * 3600));
     }
 }

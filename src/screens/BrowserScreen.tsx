@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -12,9 +12,7 @@ import {
 import {
   CheckmarkRegular,
   ChevronDownRegular,
-  ChevronUpRegular,
   CopyRegular,
-  DismissRegular,
   OpenRegular,
   PlugConnectedRegular,
   PowerRegular,
@@ -26,6 +24,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import firefoxProxyToggleSettingsImg from "../assets/browser/firefox-proxy-toggle-settings.png";
 import zeroOmegaProxyProfileImg from "../assets/browser/zeroomega-proxy-profile.png";
 import zeroOmegaQuickSwitchImg from "../assets/browser/zeroomega-quick-switch.png";
+import { ImageLightbox } from "../components/ImageLightbox";
+import { SmoothCollapse } from "../components/SmoothCollapse";
 import { ProfilePorts, VpnRuntimeStatus } from "../types";
 
 interface BrowserScreenProps {
@@ -119,6 +119,12 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
   const [startingCore, setStartingCore] = useState(false);
   const [coreError, setCoreError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const pivotRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Partial<Record<BrowserGuideTab, HTMLButtonElement | null>>>({});
+  const [pivotBar, setPivotBar] = useState<{ left: number; width: number }>({
+    left: 0,
+    width: 0,
+  });
 
   const socksPort = vpnStatus.socksPort ?? profilePorts?.socksPort ?? 10808;
   const httpPort = vpnStatus.httpPort ?? profilePorts?.httpPort ?? 10809;
@@ -128,14 +134,17 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
     vpnStatus.status === "connecting" ||
     vpnStatus.status === "disconnecting";
 
-  useEffect(() => {
-    if (!lightbox) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightbox(null);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const btn = tabRefs.current[guideTab];
+      if (!btn) return;
+      setPivotBar({ left: btn.offsetLeft, width: btn.offsetWidth });
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightbox]);
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (pivotRef.current) ro.observe(pivotRef.current);
+    return () => ro.disconnect();
+  }, [guideTab]);
 
   const copyValue = (key: string, value: string) => {
     void navigator.clipboard.writeText(value).then(() => {
@@ -396,6 +405,7 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
               ? "rgba(252, 225, 0, 0.08)"
               : "rgba(157, 93, 0, 0.07)",
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          transition: "background-color 280ms ease, border-color 280ms ease",
         }}
       >
         <div className="row-gap" style={{ gap: 12, minWidth: 0, flex: 1 }}>
@@ -448,6 +458,7 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
       {/* Browser Guide Section (immediately under InfoBar) */}
       <div className="col-gap" style={{ gap: 10 }}>
         <div
+          ref={pivotRef}
           role="tablist"
           aria-label="Выбор браузера"
           className="win11-pivot"
@@ -457,6 +468,9 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabRefs.current[item.id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={selected}
@@ -470,25 +484,29 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
                 }}
               >
                 <span>{item.label}</span>
-                {selected && (
-                  <span
-                    className="win11-pivot-indicator"
-                    style={{ backgroundColor: tokens.colorCompoundBrandStroke }}
-                  />
-                )}
               </button>
             );
           })}
+          <span
+            aria-hidden="true"
+            className="win11-pivot-sliding-bar"
+            style={{
+              backgroundColor: tokens.colorCompoundBrandStroke,
+              width: pivotBar.width,
+              transform: `translateX(${pivotBar.left}px)`,
+            }}
+          />
         </div>
 
-        {/* Active Guide Overview */}
-        <Card
-          className="win11-card"
-          style={{
-            ...rowSurface,
-            boxShadow: tokens.shadow2,
-          }}
-        >
+        <div key={guideTab} className="tab-panel-enter col-gap" style={{ gap: 10 }}>
+          {/* Active Guide Overview */}
+          <Card
+            className="win11-card"
+            style={{
+              ...rowSurface,
+              boxShadow: tokens.shadow2,
+            }}
+          >
           <div className="col-gap" style={{ gap: 8 }}>
             <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
               <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -636,6 +654,7 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
             </Link>
           </Text>
         )}
+        </div>
       </div>
 
       {/* Collapsible Expander: Proxy settings for Telegram, Spotify, Steam, etc. */}
@@ -647,6 +666,7 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
           type="button"
           className="win11-expander-trigger"
           style={{ minHeight: 52 }}
+          aria-expanded={programsOpen}
           onClick={() => setProgramsOpen((v) => !v)}
         >
           <div className="row-gap" style={{ gap: 12, minWidth: 0 }}>
@@ -666,10 +686,12 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
               </Text>
             </div>
           </div>
-          {programsOpen ? <ChevronUpRegular /> : <ChevronDownRegular />}
+          <span className="expander-chevron" data-open={programsOpen}>
+            <ChevronDownRegular />
+          </span>
         </button>
 
-        {programsOpen && (
+        <SmoothCollapse open={programsOpen}>
           <div
             className="col-gap"
             style={{
@@ -732,10 +754,10 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
                         }}
                       >
                         {isCopied ? (
-                          <>
+                          <span className="row-gap pop-in" style={{ gap: 4 }}>
                             <CheckmarkRegular style={{ fontSize: 15 }} />
                             <span>Скопировано</span>
-                          </>
+                          </span>
                         ) : (
                           <CopyRegular style={{ fontSize: 15 }} />
                         )}
@@ -766,45 +788,17 @@ export const BrowserScreen: React.FC<BrowserScreenProps> = ({
               .
             </Text>
           </div>
-        )}
+        </SmoothCollapse>
       </Card>
 
-      {/* Lightbox Modal for full-size screenshot preview */}
-      {lightbox && (
-        <div
-          className="browser-lightbox-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setLightbox(null)}
-        >
-          <div
-            className="browser-lightbox-dialog"
-            style={{
-              backgroundColor: isDark ? "#202024" : "#ffffff",
-              border: `1px solid ${tokens.colorNeutralStroke1}`,
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="row-between">
-              <Text weight="semibold" size={300}>
-                {lightbox.title}
-              </Text>
-              <Button
-                appearance="subtle"
-                size="small"
-                aria-label="Закрыть"
-                icon={<DismissRegular />}
-                onClick={() => setLightbox(null)}
-              />
-            </div>
-            <img
-              src={lightbox.src}
-              alt={lightbox.title}
-              className="browser-lightbox-img"
-            />
-          </div>
-        </div>
-      )}
+      <ImageLightbox
+        open={Boolean(lightbox)}
+        src={lightbox?.src ?? ""}
+        alt={lightbox?.title ?? ""}
+        title={lightbox?.title ?? ""}
+        isDark={isDark}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 };

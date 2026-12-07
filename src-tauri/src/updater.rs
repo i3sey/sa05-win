@@ -26,7 +26,7 @@ pub async fn check_latest_release(repo: &str, current_version: &str) -> Result<A
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("SA05-Win/0.1.1")
+        .user_agent(concat!("SA05-Win/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -120,7 +120,7 @@ pub async fn download_and_launch_installer(asset_url: &str, asset_name: &str) ->
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
-        .user_agent("SA05-Win/0.1.1")
+        .user_agent(concat!("SA05-Win/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 

@@ -32,51 +32,81 @@ impl PingEngine {
     ) -> Result<u64, String> {
         self.cancel();
 
-        if !xray_binary.exists() {
-            return Err(format!(
-                "Бинарник xray.exe не найден: {}",
-                xray_binary.display()
-            ));
-        }
-
         let cancel_notify = Arc::new(Notify::new());
         if let Ok(mut guard) = self.active_cancel.lock() {
             *guard = Some(cancel_notify.clone());
         }
 
-        let socks_port = free_tcp_port()?;
-        let ping_cfg = xray_config::build_ping_config(raw_config, host, socks_port)?;
-        let temp_path = app_data_dir()?.join(format!("xray-ping-{socks_port}.json"));
-        std::fs::write(&temp_path, &ping_cfg.runtime_json)
-            .map_err(|e| format!("Не удалось записать конфиг пинга: {e}"))?;
-
-        let mut cmd = Command::new(&xray_binary);
-        cmd.arg("run")
-            .arg("-config")
-            .arg(&temp_path)
-            .env("XRAY_LOCATION_ASSET", &assets_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let mut child: Child = cmd
-            .spawn()
-            .map_err(|e| format!("Не удалось запустить xray.exe: {e}"))?;
-
-        let res = tokio::select! {
-            _ = cancel_notify.notified() => Err("Пинг отменён".to_string()),
-            r = run_probe(socks_port, &ping_cfg.probe_url, ping_cfg.timeout_ms) => r,
-        };
-
-        let _ = child.kill().await;
-        let _ = std::fs::remove_file(&temp_path);
-        res
+        run_xray_ping_once(xray_binary, assets_dir, raw_config, host, cancel_notify).await
     }
+
+    pub fn start_batch_cancel(&self) -> Arc<Notify> {
+        self.cancel();
+        let cancel_notify = Arc::new(Notify::new());
+        if let Ok(mut guard) = self.active_cancel.lock() {
+            *guard = Some(cancel_notify.clone());
+        }
+        cancel_notify
+    }
+
+    pub async fn ping_with_cancel(
+        &self,
+        xray_binary: PathBuf,
+        assets_dir: PathBuf,
+        raw_config: &str,
+        host: &XrayHost,
+        cancel_notify: Arc<Notify>,
+    ) -> Result<u64, String> {
+        run_xray_ping_once(xray_binary, assets_dir, raw_config, host, cancel_notify).await
+    }
+}
+
+async fn run_xray_ping_once(
+    xray_binary: PathBuf,
+    assets_dir: PathBuf,
+    raw_config: &str,
+    host: &XrayHost,
+    cancel_notify: Arc<Notify>,
+) -> Result<u64, String> {
+    if !xray_binary.exists() {
+        return Err(format!(
+            "Бинарник xray.exe не найден: {}",
+            xray_binary.display()
+        ));
+    }
+
+    let socks_port = free_tcp_port()?;
+    let ping_cfg = xray_config::build_ping_config(raw_config, host, socks_port)?;
+    let temp_path = app_data_dir()?.join(format!("xray-ping-{socks_port}.json"));
+    std::fs::write(&temp_path, &ping_cfg.runtime_json)
+        .map_err(|e| format!("Не удалось записать конфиг пинга: {e}"))?;
+
+    let mut cmd = Command::new(&xray_binary);
+    cmd.arg("run")
+        .arg("-config")
+        .arg(&temp_path)
+        .env("XRAY_LOCATION_ASSET", &assets_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child: Child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить xray.exe: {e}"))?;
+
+    let res = tokio::select! {
+        _ = cancel_notify.notified() => Err("Пинг отменён".to_string()),
+        r = run_probe(socks_port, &ping_cfg.probe_url, ping_cfg.timeout_ms) => r,
+    };
+
+    let _ = child.kill().await;
+    let _ = std::fs::remove_file(&temp_path);
+    res
 }
 
 async fn run_probe(socks_port: u16, probe_url: &str, timeout_ms: u64) -> Result<u64, String> {

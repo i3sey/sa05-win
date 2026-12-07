@@ -141,7 +141,41 @@ pub struct VpnRuntimeStatus {
     pub running_profile_remarks: Option<String>,
     pub socks_port: Option<u16>,
     pub http_port: Option<u16>,
+    pub connected_at: Option<i64>,
     pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnTrafficStats {
+    pub uplink_bytes: u64,
+    pub downlink_bytes: u64,
+    pub uplink_bps: u64,
+    pub downlink_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub timestamp: u64,
+    pub source: String,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilePingResult {
+    pub profile_id: String,
+    pub delay_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPingResult {
+    pub host_id: String,
+    pub delay_ms: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

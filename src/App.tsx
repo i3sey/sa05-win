@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Button,
   FluentProvider,
@@ -29,6 +36,7 @@ import {
 } from "@fluentui/react-icons";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { SmoothCollapse } from "./components/SmoothCollapse";
 import { AuthScreen } from "./screens/AuthScreen";
 import { BrowserScreen } from "./screens/BrowserScreen";
 import { DiagnosticsScreen } from "./screens/DiagnosticsScreen";
@@ -45,10 +53,14 @@ import {
   DiagnosticsReport,
   DroverOverview,
   DroverProxyProtocol,
+  HostPingResult,
+  LogEntry,
   PersistedAppState,
   ProcessItem,
+  ProfilePingResult,
   ProfilePorts,
   VpnRuntimeStatus,
+  VpnTrafficStats,
   XrayHost,
 } from "./types";
 
@@ -86,8 +98,20 @@ export const App: React.FC = () => {
     runningProfileRemarks: null,
     socksPort: null,
     httpPort: null,
+    connectedAt: null,
     errorMessage: null,
   });
+  const [trafficStats, setTrafficStats] = useState<VpnTrafficStats>({
+    uplinkBytes: 0,
+    downlinkBytes: 0,
+    uplinkBps: 0,
+    downlinkBps: 0,
+  });
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [profilePings, setProfilePings] = useState<
+    Record<string, ProfilePingResult>
+  >({});
+  const [pingingProfiles, setPingingProfiles] = useState(false);
   const [tab, setTab] = useState<NavTab>("home");
   const [completedGuideSteps, setCompletedGuideSteps] = useState<string[]>([]);
   const [fromGuide, setFromGuide] = useState(false);
@@ -97,20 +121,34 @@ export const App: React.FC = () => {
   );
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [installingBannerUpdate, setInstallingBannerUpdate] = useState(false);
+  const [micaActive, setMicaActive] = useState<boolean>(() =>
+    Boolean((window as { __SA05_MICA__?: boolean }).__SA05_MICA__)
+  );
   const systemDark = useSystemDark();
+  const contentPaneRef = useRef<HTMLElement | null>(null);
+  const navButtonRefs = useRef<Partial<Record<NavTab, HTMLButtonElement | null>>>({});
+  const [navPill, setNavPill] = useState<{ top: number; visible: boolean }>({
+    top: 11,
+    visible: true,
+  });
 
   const loadInitial = useCallback(async () => {
-    const [state, vpn, ports, pendingUrl, availUpdate] = await Promise.all([
-      invoke<PersistedAppState>("get_app_state"),
-      invoke<VpnRuntimeStatus>("get_vpn_status"),
-      invoke<ProfilePorts | null>("get_profile_ports"),
-      invoke<string | null>("take_pending_subscription"),
-      invoke<AppRelease | null>("get_available_update"),
-    ]);
+    const [state, vpn, ports, pendingUrl, availUpdate, mica, admin] =
+      await Promise.all([
+        invoke<PersistedAppState>("get_app_state"),
+        invoke<VpnRuntimeStatus>("get_vpn_status"),
+        invoke<ProfilePorts | null>("get_profile_ports"),
+        invoke<string | null>("take_pending_subscription"),
+        invoke<AppRelease | null>("get_available_update"),
+        invoke<boolean>("is_mica_active"),
+        invoke<boolean>("get_is_admin"),
+      ]);
     setAppState(state);
     setVpnStatus(vpn);
     setProfilePorts(ports);
     setAvailableUpdate(availUpdate);
+    setMicaActive(mica);
+    setIsAdmin(admin);
 
     if (pendingUrl) {
       const alreadyAuthorized =
@@ -149,6 +187,44 @@ export const App: React.FC = () => {
     );
     return () => {
       window.clearInterval(id);
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, []);
+
+  // Poll live traffic stats while VPN is connected
+  useEffect(() => {
+    if (vpnStatus.status !== "connected") {
+      setTrafficStats({
+        uplinkBytes: 0,
+        downlinkBytes: 0,
+        uplinkBps: 0,
+        downlinkBps: 0,
+      });
+      return;
+    }
+    const fetchStats = () => {
+      void invoke<VpnTrafficStats>("get_traffic_stats")
+        .then(setTrafficStats)
+        .catch(() => {});
+    };
+    fetchStats();
+    const id = window.setInterval(fetchStats, 2000);
+    return () => window.clearInterval(id);
+  }, [vpnStatus.status]);
+
+  // Listen for live per-profile ping results
+  useEffect(() => {
+    const unlistenPromise = listen<ProfilePingResult>(
+      "ping://profile-result",
+      (event) => {
+        const res = event.payload;
+        setProfilePings((prev) => ({
+          ...prev,
+          [res.profileId]: res,
+        }));
+      }
+    );
+    return () => {
       void unlistenPromise.then((fn) => fn());
     };
   }, []);
@@ -202,6 +278,25 @@ export const App: React.FC = () => {
         ? false
         : systemDark;
 
+  const rootBackground = micaActive
+    ? "transparent"
+    : isDark
+      ? "#202020"
+      : "#F3F3F3";
+
+  useEffect(() => {
+    document.documentElement.style.backgroundColor = rootBackground;
+    document.body.style.backgroundColor = rootBackground;
+  }, [rootBackground]);
+
+  useEffect(() => {
+    if (appState?.settings.theme === "system") {
+      void invoke<boolean>("apply_window_theme", { theme: "system" }).then(
+        setMicaActive
+      );
+    }
+  }, [appState?.settings.theme, systemDark]);
+
   const fluentTheme: Theme = useMemo(() => {
     const baseTheme = isDark ? webDarkTheme : webLightTheme;
     return {
@@ -212,15 +307,27 @@ export const App: React.FC = () => {
       borderRadiusMedium: "4px",
       borderRadiusLarge: "8px",
       borderRadiusXLarge: "8px",
-      colorNeutralBackground1: isDark
-        ? "rgba(42, 42, 46, 0.58)"
-        : "rgba(255, 255, 255, 0.72)",
-      colorNeutralBackground1Hover: isDark
-        ? "rgba(54, 54, 58, 0.7)"
-        : "rgba(255, 255, 255, 0.86)",
-      colorNeutralBackground2: isDark
-        ? "rgba(255, 255, 255, 0.045)"
-        : "rgba(246, 246, 248, 0.62)",
+      colorNeutralBackground1: micaActive
+        ? isDark
+          ? "rgba(42, 42, 46, 0.58)"
+          : "rgba(255, 255, 255, 0.72)"
+        : isDark
+          ? "rgba(45, 45, 49, 0.94)"
+          : "rgba(255, 255, 255, 0.92)",
+      colorNeutralBackground1Hover: micaActive
+        ? isDark
+          ? "rgba(54, 54, 58, 0.7)"
+          : "rgba(255, 255, 255, 0.86)"
+        : isDark
+          ? "rgba(56, 56, 61, 0.96)"
+          : "rgba(255, 255, 255, 1)",
+      colorNeutralBackground2: micaActive
+        ? isDark
+          ? "rgba(255, 255, 255, 0.045)"
+          : "rgba(246, 246, 248, 0.62)"
+        : isDark
+          ? "rgba(255, 255, 255, 0.055)"
+          : "rgba(255, 255, 255, 0.65)",
       colorNeutralStroke1: isDark
         ? "rgba(255, 255, 255, 0.11)"
         : "rgba(0, 0, 0, 0.09)",
@@ -228,11 +335,30 @@ export const App: React.FC = () => {
         ? "rgba(255, 255, 255, 0.075)"
         : "rgba(0, 0, 0, 0.055)",
     };
-  }, [isDark]);
+  }, [isDark, micaActive]);
+
+  const isAuthorized =
+    Boolean(appState?.subscription.url) &&
+    (appState?.subscription.profiles.length ?? 0) > 0;
+
+  useLayoutEffect(() => {
+    if (!isAuthorized || tab === "guide") {
+      setNavPill((prev) => ({ ...prev, visible: false }));
+      return;
+    }
+    const btn = navButtonRefs.current[tab];
+    if (!btn) return;
+    const top = btn.offsetTop + Math.round((btn.offsetHeight - 16) / 2);
+    setNavPill({ top, visible: true });
+  }, [tab, isAuthorized]);
+
+  useEffect(() => {
+    contentPaneRef.current?.scrollTo({ top: 0, behavior: "auto" });
+  }, [tab]);
 
   if (!appState) {
     return (
-      <FluentProvider theme={fluentTheme} style={{ background: "transparent" }}>
+      <FluentProvider theme={fluentTheme} style={{ background: rootBackground }}>
         <div
           style={{
             display: "flex",
@@ -246,10 +372,6 @@ export const App: React.FC = () => {
       </FluentProvider>
     );
   }
-
-  const isAuthorized =
-    Boolean(appState.subscription.url) &&
-    appState.subscription.profiles.length > 0;
 
   const handleImportSub = async (rawUrl: string) => {
     const wasAuthorized = isAuthorized;
@@ -333,7 +455,34 @@ export const App: React.FC = () => {
       settings,
     });
     setAppState(next);
-    await invoke("apply_window_theme", { theme: settings.theme });
+    const mica = await invoke<boolean>("apply_window_theme", {
+      theme: settings.theme,
+    });
+    setMicaActive(mica);
+  };
+
+  const handlePingAllProfiles = async () => {
+    setPingingProfiles(true);
+    setProfilePings({});
+    try {
+      const results = await invoke<ProfilePingResult[]>("ping_all_profiles");
+      const next: Record<string, ProfilePingResult> = {};
+      for (const r of results) {
+        next[r.profileId] = r;
+      }
+      setProfilePings(next);
+    } finally {
+      setPingingProfiles(false);
+    }
+  };
+
+  const handleCancelPing = async () => {
+    await invoke<void>("cancel_ping");
+    setPingingProfiles(false);
+  };
+
+  const handleRelaunchAsAdmin = async () => {
+    await invoke<void>("relaunch_as_admin");
   };
 
   const navItems: { id: NavTab; label: string; icon: React.ReactElement }[] = [
@@ -400,7 +549,7 @@ export const App: React.FC = () => {
   return (
     <FluentProvider
       theme={fluentTheme}
-      style={{ background: "transparent", height: "100%" }}
+      style={{ background: rootBackground, height: "100%" }}
     >
       {!isAuthorized ? (
         <AuthScreen
@@ -409,7 +558,7 @@ export const App: React.FC = () => {
           autoSubmit={Boolean(pendingSubUrl)}
         />
       ) : (
-        <div className="app-shell">
+        <div className="app-shell page-enter">
           <nav className="nav-rail">
             <div className="nav-brand">
               <div
@@ -436,69 +585,79 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {navItems.map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-active={active}
-                  className="nav-item"
-                  onClick={() => selectTabFromNav(item.id)}
-                  style={{
-                    fontWeight: active ? 600 : 400,
-                    backgroundColor: active
-                      ? isDark
-                        ? "rgba(255, 255, 255, 0.08)"
-                        : "rgba(255, 255, 255, 0.72)"
-                      : "transparent",
-                    boxShadow: active
-                      ? isDark
-                        ? "inset 0 0 0 1px rgba(255,255,255,0.06)"
-                        : "0 1px 3px rgba(0,0,0,0.04), inset 0 0 0 1px rgba(0,0,0,0.04)"
-                      : "none",
-                  }}
-                >
-                  <span
-                    className="nav-item-indicator"
-                    style={{ backgroundColor: tokens.colorBrandForeground1 }}
-                  />
-                  <span
+            <div className="nav-items-group">
+              <span
+                aria-hidden="true"
+                className="nav-sliding-pill"
+                style={{
+                  backgroundColor: tokens.colorBrandForeground1,
+                  transform: `translateY(${navPill.top}px) scaleY(${navPill.visible ? 1 : 0.4})`,
+                  opacity: navPill.visible ? 1 : 0,
+                }}
+              />
+              {navItems.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      navButtonRefs.current[item.id] = el;
+                    }}
+                    type="button"
+                    data-active={active}
+                    className="nav-item"
+                    onClick={() => selectTabFromNav(item.id)}
                     style={{
-                      display: "inline-flex",
-                      fontSize: 18,
-                      color: active
-                        ? tokens.colorBrandForeground1
-                        : tokens.colorNeutralForeground2,
+                      fontWeight: active ? 600 : 400,
+                      backgroundColor: active
+                        ? isDark
+                          ? "rgba(255, 255, 255, 0.08)"
+                          : "rgba(255, 255, 255, 0.72)"
+                        : "transparent",
+                      boxShadow: active
+                        ? isDark
+                          ? "inset 0 0 0 1px rgba(255,255,255,0.06)"
+                          : "0 1px 3px rgba(0,0,0,0.04), inset 0 0 0 1px rgba(0,0,0,0.04)"
+                        : "none",
                     }}
                   >
-                    {item.icon}
-                  </span>
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {item.label}
-                  </span>
-                  {item.id === "settings" && availableUpdate?.isNewer && (
                     <span
-                      title={`Доступно обновление ${availableUpdate.versionName}`}
+                      className="nav-item-icon"
                       style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 9999,
-                        backgroundColor: tokens.colorBrandForeground1,
-                        flexShrink: 0,
+                        color: active
+                          ? tokens.colorBrandForeground1
+                          : tokens.colorNeutralForeground2,
                       }}
-                    />
-                  )}
-                </button>
-              );
-            })}
+                    >
+                      {item.icon}
+                    </span>
+                    <span
+                      style={{
+                        flex: 1,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {item.label}
+                    </span>
+                    {item.id === "settings" && availableUpdate?.isNewer && (
+                      <span
+                        title={`Доступно обновление ${availableUpdate.versionName}`}
+                        className="pop-in"
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 9999,
+                          backgroundColor: tokens.colorBrandForeground1,
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="nav-spacer" />
 
@@ -529,6 +688,11 @@ export const App: React.FC = () => {
                     : tokens.colorNeutralForeground2,
               }}
             >
+              <span
+                aria-hidden="true"
+                className="nav-item-indicator"
+                style={{ backgroundColor: tokens.colorBrandForeground1 }}
+              />
               <QuestionCircleRegular
                 style={{
                   fontSize: 16,
@@ -537,6 +701,7 @@ export const App: React.FC = () => {
                     tab === "guide"
                       ? tokens.colorBrandForeground1
                       : tokens.colorNeutralForeground2,
+                  transition: "color 180ms ease",
                 }}
               />
               <span>Я не знаю, что делать</span>
@@ -576,10 +741,11 @@ export const App: React.FC = () => {
                 >
                   {statusMeta.title}
                 </Text>
-                {statusMeta.detail && (
+                <SmoothCollapse open={Boolean(statusMeta.detail)}>
                   <Text
                     size={200}
                     style={{
+                      display: "block",
                       color: tokens.colorNeutralForeground3,
                       whiteSpace: "nowrap",
                       overflow: "hidden",
@@ -587,9 +753,9 @@ export const App: React.FC = () => {
                       lineHeight: 1.2,
                     }}
                   >
-                    {statusMeta.detail}
+                    {statusMeta.detail ?? "\u00A0"}
                   </Text>
-                )}
+                </SmoothCollapse>
               </div>
             </div>
 
@@ -600,13 +766,13 @@ export const App: React.FC = () => {
                 color: tokens.colorNeutralForeground3,
               }}
             >
-              v0.1.1 • Xray Core
+              v0.1.2 • Xray Core
             </Text>
           </nav>
 
-          <main className="content-pane">
+          <main ref={contentPaneRef} className="content-pane">
             {availableUpdate?.isNewer && !updateBannerDismissed && (
-              <div className="content-inner" style={{ marginBottom: 10 }}>
+              <div className="content-inner banner-enter" style={{ marginBottom: 10 }}>
                 <MessageBar intent="info" style={{ borderRadius: 8 }}>
                   <MessageBarBody>
                     Доступно обновление <b>SA05 {availableUpdate.versionName}</b>
@@ -657,7 +823,7 @@ export const App: React.FC = () => {
               </div>
             )}
             {fromGuide && tab !== "guide" && (
-              <div className="content-inner" style={{ marginBottom: 10 }}>
+              <div className="content-inner banner-enter" style={{ marginBottom: 10 }}>
                 <Button
                   appearance="subtle"
                   size="small"
@@ -690,10 +856,17 @@ export const App: React.FC = () => {
                   vpnStatus={vpnStatus}
                   profilePorts={profilePorts}
                   isDark={isDark}
+                  isAdmin={isAdmin}
+                  trafficStats={trafficStats}
+                  profilePings={profilePings}
+                  pingingProfiles={pingingProfiles}
                   onToggleVpn={handleToggleVpn}
                   onSelectProfile={handleSelectProfile}
                   onRefreshSub={handleRefreshSub}
                   onChangeToggles={handleChangeToggles}
+                  onPingAllProfiles={handlePingAllProfiles}
+                  onCancelPing={handleCancelPing}
+                  onRelaunchAsAdmin={handleRelaunchAsAdmin}
                 />
               )}
               {tab === "browser" && (
@@ -764,17 +937,27 @@ export const App: React.FC = () => {
                   onRunDiagnostics={() =>
                     invoke<DiagnosticsReport>("run_diagnostics")
                   }
+                  onGetLogs={() => invoke<LogEntry[]>("get_vpn_logs")}
+                  onClearLogs={() => invoke<void>("clear_vpn_logs")}
+                  onBuildSupportReport={() =>
+                    invoke<string>("build_support_report")
+                  }
                 />
               )}
               {tab === "hosts" && (
                 <HostsScreen
                   onListHosts={() => invoke<XrayHost[]>("list_hosts")}
                   onPingHost={(host) => invoke<number>("ping_host", { host })}
+                  onPingAllHosts={() =>
+                    invoke<HostPingResult[]>("ping_all_hosts")
+                  }
+                  onCancelPing={handleCancelPing}
                 />
               )}
               {tab === "settings" && (
                 <SettingsScreen
                   appState={appState}
+                  micaActive={micaActive}
                   initialRelease={availableUpdate}
                   onUpdateSettings={handleUpdateSettings}
                   onGetAutoStartStatus={() =>

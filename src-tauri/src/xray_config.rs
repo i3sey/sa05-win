@@ -65,7 +65,7 @@ pub fn validate(raw: &str) -> Result<ValidatedXrayConfig, String> {
     Err("Нужен SOCKS inbound на 127.0.0.1, localhost или 0.0.0.0".into())
 }
 
-/// Strips telemetry/metrics sections and lowers loglevel to `error` for runtime execution.
+/// Strips external telemetry sections and configures warning-level runtime logging.
 pub fn quiet_runtime(raw: &str) -> Result<String, String> {
     let mut root: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     if let Some(obj) = root.as_object_mut() {
@@ -76,10 +76,66 @@ pub fn quiet_runtime(raw: &str) -> Result<String, String> {
             .entry("log")
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(log_obj) = log_entry.as_object_mut() {
-            log_obj.insert("loglevel".to_string(), Value::String("error".to_string()));
+            log_obj.insert("loglevel".to_string(), Value::String("warning".to_string()));
+            log_obj.insert("access".to_string(), Value::String("none".to_string()));
         }
     }
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
+/// Enables Xray's loopback-only expvar `metrics` endpoint for live traffic stats.
+pub fn enable_loopback_metrics(raw: &str, metrics_port: u16) -> Result<String, String> {
+    let mut root: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| "Корень конфига не JSON-объект".to_string())?;
+
+    obj.insert("stats".to_string(), json!({}));
+    obj.insert(
+        "metrics".to_string(),
+        json!({
+            "tag": "__sa05_metrics",
+            "listen": format!("127.0.0.1:{metrics_port}")
+        }),
+    );
+
+    let policy = obj
+        .entry("policy")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "policy не является объектом".to_string())?;
+    let system = policy
+        .entry("system")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "policy.system не является объектом".to_string())?;
+    system.insert("statsOutboundUplink".to_string(), Value::Bool(true));
+    system.insert("statsOutboundDownlink".to_string(), Value::Bool(true));
+
+    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
+/// Returns the tags of non-direct proxy outbounds in the config for traffic accounting.
+pub fn proxy_outbound_tags(raw: &str) -> Vec<String> {
+    let Ok(root) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(outbounds) = root.get("outbounds").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    outbounds
+        .iter()
+        .filter_map(|o| {
+            let protocol = o.get("protocol").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(protocol, "" | "freedom" | "blackhole" | "dns") {
+                return None;
+            }
+            o.get("tag")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
+        .collect()
 }
 
 /// Injects an HTTP inbound on `127.0.0.1:<http_port>` if none exists, so Windows System Proxy
@@ -436,5 +492,22 @@ mod tests {
             "outbounds": []
         }"#;
         assert_eq!(resolve_http_port(cfg_with_http, 10808), 20809);
+    }
+
+    #[test]
+    fn enables_loopback_metrics_and_collects_proxy_tags() {
+        let cfg = r#"{
+            "inbounds": [{"protocol": "socks", "listen": "127.0.0.1", "port": 10808, "settings": {"udp": true}}],
+            "outbounds": [
+                {"tag": "proxy-de", "protocol": "vless", "settings": {}},
+                {"tag": "direct", "protocol": "freedom"},
+                {"tag": "block", "protocol": "blackhole"}
+            ]
+        }"#;
+        assert_eq!(proxy_outbound_tags(cfg), vec!["proxy-de".to_string()]);
+        let with_metrics = enable_loopback_metrics(cfg, 45678).expect("metrics");
+        let parsed: Value = serde_json::from_str(&with_metrics).expect("json");
+        assert_eq!(parsed["metrics"]["listen"], "127.0.0.1:45678");
+        assert_eq!(parsed["policy"]["system"]["statsOutboundDownlink"], true);
     }
 }

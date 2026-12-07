@@ -39,6 +39,7 @@ import {
 
 interface SettingsScreenProps {
   appState: PersistedAppState;
+  micaActive?: boolean;
   initialRelease?: AppRelease | null;
   onUpdateSettings: (settings: AppSettings) => Promise<void>;
   onGetAutoStartStatus: () => Promise<AutoStartStatus>;
@@ -51,6 +52,7 @@ interface SettingsScreenProps {
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   appState,
+  micaActive = true,
   initialRelease = null,
   onUpdateSettings,
   onGetAutoStartStatus,
@@ -305,6 +307,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   key={exe}
                   appearance="tint"
                   color="brand"
+                  className="pop-in"
                   style={{
                     cursor: "pointer",
                     padding: "5px 10px",
@@ -504,7 +507,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               border: `1px solid ${tokens.colorNeutralStroke2}`,
             }}
           >
-            <Text>Тема оформления (Mica)</Text>
+            <Text>{micaActive ? "Тема оформления (Mica)" : "Тема оформления"}</Text>
             <Dropdown
               value={themeLabels[settings.theme]}
               selectedOptions={[settings.theme]}

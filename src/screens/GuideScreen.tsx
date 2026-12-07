@@ -11,7 +11,6 @@ import {
   CheckmarkCircleFilled,
   CheckmarkRegular,
   ChevronDownRegular,
-  ChevronUpRegular,
   CompassNorthwestRegular,
   CopyRegular,
   GamesRegular,
@@ -28,6 +27,7 @@ import {
   WarningFilled,
 } from "@fluentui/react-icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { SmoothCollapse } from "../components/SmoothCollapse";
 import {
   PersistedAppState,
   ProfilePorts,
@@ -111,8 +111,6 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
     !appState.settings.tunEnabled && !appState.settings.systemProxyEnabled;
 
   useLayoutEffect(() => {
-    if (!insideOpen) return;
-
     const measure = () => {
       const canvas = canvasRef.current;
       const b = appBrowserRef.current;
@@ -359,6 +357,7 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
               ? "rgba(252, 225, 0, 0.08)"
               : "rgba(157, 93, 0, 0.07)",
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          transition: "background-color 280ms ease, border-color 280ms ease",
         }}
       >
         <div className="row-gap" style={{ gap: 12, minWidth: 0 }}>
@@ -436,6 +435,7 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
               <span
                 title="Готово"
                 aria-label="Готово"
+                className="pop-in"
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -529,6 +529,7 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
           type="button"
           className="win11-expander-trigger"
           style={{ minHeight: 52 }}
+          aria-expanded={insideOpen}
           onClick={() => setInsideOpen((v) => !v)}
         >
           <div className="row-gap" style={{ gap: 12, minWidth: 0 }}>
@@ -548,10 +549,12 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
               </Text>
             </div>
           </div>
-          {insideOpen ? <ChevronUpRegular /> : <ChevronDownRegular />}
+          <span className="expander-chevron" data-open={insideOpen}>
+            <ChevronDownRegular />
+          </span>
         </button>
 
-        {insideOpen && (
+        <SmoothCollapse open={insideOpen}>
           <div
             className="col-gap"
             style={{
@@ -618,19 +621,19 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
                         stroke={lineStroke}
                         strokeWidth={1.5}
                         strokeLinecap="round"
+                        className="route-base-path"
                         markerEnd={`url(#${arrowMainId})`}
                       />
-                      {isCoreRunning && (
-                        <path
-                          d={d}
-                          fill="none"
-                          stroke={flowStroke}
-                          strokeWidth={1.6}
-                          strokeDasharray="4 12"
-                          strokeLinecap="round"
-                          className="route-flow-dash"
-                        />
-                      )}
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={flowStroke}
+                        strokeWidth={1.6}
+                        strokeDasharray="4 12"
+                        strokeLinecap="round"
+                        className="route-flow-dash"
+                        style={{ opacity: isCoreRunning ? 1 : 0 }}
+                      />
                     </g>
                   ))}
 
@@ -640,19 +643,19 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
                     stroke={lineStroke}
                     strokeWidth={1.6}
                     strokeLinecap="round"
+                    className="route-base-path"
                     markerEnd={`url(#${arrowMainId})`}
                   />
-                  {isCoreRunning && (
-                    <path
-                      d={flowPaths.coreToVpn}
-                      fill="none"
-                      stroke={flowStroke}
-                      strokeWidth={1.7}
-                      strokeDasharray="4 12"
-                      strokeLinecap="round"
-                      className="route-flow-dash"
-                    />
-                  )}
+                  <path
+                    d={flowPaths.coreToVpn}
+                    fill="none"
+                    stroke={flowStroke}
+                    strokeWidth={1.7}
+                    strokeDasharray="4 12"
+                    strokeLinecap="round"
+                    className="route-flow-dash"
+                    style={{ opacity: isCoreRunning ? 1 : 0 }}
+                  />
 
                   <path
                     d={flowPaths.coreToRu}
@@ -915,10 +918,10 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
                         }}
                       >
                         {isCopied ? (
-                          <>
+                          <span className="row-gap pop-in" style={{ gap: 4 }}>
                             <CheckmarkRegular style={{ fontSize: 15 }} />
                             <span>Скопировано</span>
-                          </>
+                          </span>
                         ) : (
                           <CopyRegular style={{ fontSize: 15 }} />
                         )}
@@ -929,7 +932,7 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
               })}
             </div>
           </div>
-        )}
+        </SmoothCollapse>
       </Card>
 
       {/* Non-recommended alternative separated at the bottom */}
@@ -991,6 +994,7 @@ export const GuideScreen: React.FC<GuideScreenProps> = ({
             <span
               title="Готово"
               aria-label="Готово"
+              className="pop-in"
               style={{
                 display: "inline-flex",
                 alignItems: "center",

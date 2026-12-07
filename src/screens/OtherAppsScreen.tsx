@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   Badge,
   Button,
@@ -13,7 +13,6 @@ import {
 import {
   CheckmarkRegular,
   CopyRegular,
-  DismissRegular,
   InfoRegular,
   OpenRegular,
   PlugConnectedRegular,
@@ -25,6 +24,7 @@ import {
 } from "@fluentui/react-icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import spotifyProxySettingsImg from "../assets/apps/spotify-proxy-settings.png";
+import { ImageLightbox } from "../components/ImageLightbox";
 import { ProfilePorts, VpnRuntimeStatus } from "../types";
 
 interface OtherAppsScreenProps {
@@ -53,15 +53,6 @@ export const OtherAppsScreen: React.FC<OtherAppsScreenProps> = ({
     startingCore ||
     vpnStatus.status === "connecting" ||
     vpnStatus.status === "disconnecting";
-
-  useEffect(() => {
-    if (!lightboxOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightboxOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxOpen]);
 
   const copyValue = (key: string, value: string) => {
     void navigator.clipboard.writeText(value).then(() => {
@@ -139,6 +130,7 @@ export const OtherAppsScreen: React.FC<OtherAppsScreenProps> = ({
         className="win11-card win11-card-compact"
         style={{
           ...rowSurface,
+          transition: "border-color 280ms ease, background-color 280ms ease",
           borderColor: isCoreRunning
             ? isDark
               ? "rgba(84, 209, 122, 0.28)"
@@ -268,10 +260,10 @@ export const OtherAppsScreen: React.FC<OtherAppsScreenProps> = ({
                       }}
                     >
                       {isCopied ? (
-                        <>
+                        <span className="row-gap pop-in" style={{ gap: 4 }}>
                           <CheckmarkRegular style={{ fontSize: 15 }} />
                           <span>Скопировано</span>
-                        </>
+                        </span>
                       ) : (
                         <CopyRegular style={{ fontSize: 15 }} />
                       )}
@@ -423,41 +415,14 @@ export const OtherAppsScreen: React.FC<OtherAppsScreenProps> = ({
         </div>
       </Card>
 
-      {lightboxOpen && (
-        <div
-          className="browser-lightbox-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setLightboxOpen(false)}
-        >
-          <div
-            className="browser-lightbox-dialog"
-            style={{
-              backgroundColor: isDark ? "#202024" : "#ffffff",
-              border: `1px solid ${tokens.colorNeutralStroke1}`,
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="row-between">
-              <Text weight="semibold" size={300}>
-                Пример настройки прокси в Spotify
-              </Text>
-              <Button
-                appearance="subtle"
-                size="small"
-                aria-label="Закрыть"
-                icon={<DismissRegular />}
-                onClick={() => setLightboxOpen(false)}
-              />
-            </div>
-            <img
-              src={spotifyProxySettingsImg}
-              alt="Пример настройки SOCKS5 прокси в Spotify"
-              className="browser-lightbox-img"
-            />
-          </div>
-        </div>
-      )}
+      <ImageLightbox
+        open={lightboxOpen}
+        src={spotifyProxySettingsImg}
+        alt="Пример настройки SOCKS5 прокси в Spotify"
+        title="Пример настройки прокси в Spotify"
+        isDark={isDark}
+        onClose={() => setLightboxOpen(false)}
+      />
     </div>
   );
 };

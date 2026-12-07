@@ -60,7 +60,33 @@ export interface VpnRuntimeStatus {
   runningProfileRemarks: string | null;
   socksPort: number | null;
   httpPort: number | null;
+  connectedAt: number | null;
   errorMessage: string | null;
+}
+
+export interface VpnTrafficStats {
+  uplinkBytes: number;
+  downlinkBytes: number;
+  uplinkBps: number;
+  downlinkBps: number;
+}
+
+export interface LogEntry {
+  timestamp: number;
+  source: string;
+  line: string;
+}
+
+export interface ProfilePingResult {
+  profileId: string;
+  delayMs: number | null;
+  error: string | null;
+}
+
+export interface HostPingResult {
+  hostId: string;
+  delayMs: number | null;
+  error: string | null;
 }
 
 export interface ProfilePorts {

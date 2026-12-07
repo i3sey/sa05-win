@@ -228,6 +228,7 @@ export const RouteTopologyGraph: React.FC<RouteTopologyGraphProps> = ({
                     strokeWidth="1.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
+                    style={{ transition: "stroke 300ms ease" }}
                   />
                 </marker>
                 <marker
@@ -258,23 +259,26 @@ export const RouteTopologyGraph: React.FC<RouteTopologyGraphProps> = ({
                   stroke={mainStroke}
                   strokeWidth={1.5}
                   strokeLinecap="round"
+                  className="route-base-path"
                   markerEnd={`url(#${arrowMainId})`}
                 />
               ))}
 
-              {(isConnected || isTransitioning) &&
-                paths.main.map((d, idx) => (
-                  <path
-                    key={`flow-${idx}`}
-                    d={d}
-                    fill="none"
-                    stroke={flowStroke}
-                    strokeWidth={1.65}
-                    strokeLinecap="round"
-                    strokeDasharray="4 12"
-                    className="route-flow-dash"
-                  />
-                ))}
+              {paths.main.map((d, idx) => (
+                <path
+                  key={`flow-${idx}`}
+                  d={d}
+                  fill="none"
+                  stroke={flowStroke}
+                  strokeWidth={1.65}
+                  strokeLinecap="round"
+                  strokeDasharray="4 12"
+                  className="route-flow-dash"
+                  style={{
+                    opacity: isConnected || isTransitioning ? 1 : 0,
+                  }}
+                />
+              ))}
 
               <path
                 d={paths.bypass}

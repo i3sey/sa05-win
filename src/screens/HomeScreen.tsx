@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Badge,
   Button,
   Card,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Spinner,
   Switch,
@@ -13,26 +14,35 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import {
+  ArrowSortRegular,
   ArrowSyncRegular,
   CalendarClockRegular,
+  DismissRegular,
+  FlashRegular,
   GlobeRegular,
   PlugDisconnectedRegular,
   PowerRegular,
+  PulseRegular,
   ShieldCheckmarkFilled,
   ShieldLockRegular,
 } from "@fluentui/react-icons";
 import { EmojiText } from "../components/EmojiText";
 import { RouteTopologyGraph } from "../components/RouteTopologyGraph";
 import { ServerDropdown } from "../components/ServerDropdown";
+import { SmoothCollapse } from "../components/SmoothCollapse";
 import {
   PersistedAppState,
+  ProfilePingResult,
   ProfilePorts,
   VpnRuntimeStatus,
+  VpnTrafficStats,
 } from "../types";
 import {
   cleanSubscriptionTitle,
   formatBytes,
+  formatBytesPerSec,
   formatDaysRu,
+  formatSessionDuration,
   parseSubscriptionUserInfo,
 } from "../utils/text";
 
@@ -41,6 +51,10 @@ interface HomeScreenProps {
   vpnStatus: VpnRuntimeStatus;
   profilePorts: ProfilePorts | null;
   isDark: boolean;
+  isAdmin: boolean;
+  trafficStats: VpnTrafficStats;
+  profilePings: Record<string, ProfilePingResult>;
+  pingingProfiles: boolean;
   onToggleVpn: () => Promise<void>;
   onSelectProfile: (profileId: string) => Promise<void>;
   onRefreshSub: () => Promise<void>;
@@ -48,6 +62,9 @@ interface HomeScreenProps {
     tunEnabled: boolean,
     systemProxyEnabled: boolean
   ) => Promise<void>;
+  onPingAllProfiles: () => Promise<void>;
+  onCancelPing: () => Promise<void>;
+  onRelaunchAsAdmin: () => Promise<void>;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -55,14 +72,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   vpnStatus,
   profilePorts,
   isDark,
+  isAdmin,
+  trafficStats,
+  profilePings,
+  pingingProfiles,
   onToggleVpn,
   onSelectProfile,
   onRefreshSub,
   onChangeToggles,
+  onPingAllProfiles,
+  onCancelPing,
+  onRelaunchAsAdmin,
 }) => {
   const [busyVpn, setBusyVpn] = useState(false);
   const [busySub, setBusySub] = useState(false);
   const [busyToggles, setBusyToggles] = useState(false);
+  const [busyAdmin, setBusyAdmin] = useState(false);
+  const [sortByPing, setSortByPing] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [error, setError] = useState<string | null>(null);
 
   const { subscription, settings } = appState;
@@ -75,6 +102,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     busyVpn ||
     vpnStatus.status === "connecting" ||
     vpnStatus.status === "disconnecting";
+
+  useEffect(() => {
+    if (!isConnected || !vpnStatus.connectedAt) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const id = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isConnected, vpnStatus.connectedAt]);
+
+  const sessionUptime =
+    isConnected && vpnStatus.connectedAt
+      ? formatSessionDuration(nowSec - vpnStatus.connectedAt)
+      : null;
+
+  const fastestProfile = useMemo(() => {
+    let bestId: string | null = null;
+    let bestMs = Number.POSITIVE_INFINITY;
+    for (const p of subscription.profiles) {
+      const ms = profilePings[p.id]?.delayMs;
+      if (ms !== null && ms !== undefined && ms < bestMs) {
+        bestMs = ms;
+        bestId = p.id;
+      }
+    }
+    return bestId ? { id: bestId, ms: bestMs } : null;
+  }, [subscription.profiles, profilePings]);
+
+  const hasAnyPings = Object.keys(profilePings).length > 0;
 
   const effectiveSocksPort =
     vpnStatus.socksPort ?? profilePorts?.socksPort ?? null;
@@ -183,11 +239,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return `Трафик: ${used}`;
   }, [userInfo]);
 
-  const pendingProfileSwitch =
-    isConnected &&
-    Boolean(vpnStatus.runningProfileId) &&
-    Boolean(activeProfile) &&
-    vpnStatus.runningProfileId !== activeProfile?.id;
+  const handleRelaunchAdmin = async () => {
+    setBusyAdmin(true);
+    setError(null);
+    try {
+      await onRelaunchAsAdmin();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusyAdmin(false);
+    }
+  };
+
+  const handleSelectWithFeedback = async (id: string) => {
+    setError(null);
+    if (isConnected && id !== vpnStatus.runningProfileId) {
+      setBusyVpn(true);
+    }
+    try {
+      await onSelectProfile(id);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusyVpn(false);
+    }
+  };
+
+  const activeErrorText = error ?? vpnStatus.errorMessage;
+  const needsAdminBanner =
+    !isAdmin &&
+    (settings.tunEnabled ||
+      activeErrorText?.toLowerCase().includes("администратор") === true);
 
   const heroTitle = (() => {
     switch (vpnStatus.status) {
@@ -312,16 +394,40 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </div>
 
-      {(error || vpnStatus.errorMessage) && (
-        <MessageBar intent="error" style={{ borderRadius: 12 }}>
-          <MessageBarBody>{error ?? vpnStatus.errorMessage}</MessageBarBody>
-        </MessageBar>
+      {activeErrorText && (
+        <div className="banner-enter">
+          <MessageBar intent="error" style={{ borderRadius: 12 }}>
+            <MessageBarBody>{activeErrorText}</MessageBarBody>
+          </MessageBar>
+        </div>
+      )}
+
+      {needsAdminBanner && (
+        <div className="banner-enter">
+          <MessageBar intent="warning" style={{ borderRadius: 8 }}>
+            <MessageBarBody>
+              Для режима TUN требуются права администратора Windows.
+            </MessageBarBody>
+            <MessageBarActions>
+              <Button
+                size="small"
+                appearance="primary"
+                disabled={busyAdmin}
+                icon={busyAdmin ? <Spinner size="tiny" /> : <ShieldLockRegular />}
+                onClick={() => void handleRelaunchAdmin()}
+              >
+                Перезапустить с правами администратора
+              </Button>
+            </MessageBarActions>
+          </MessageBar>
+        </div>
       )}
 
       {/* Hero Connection Card */}
       <Card
-        className="win11-hero-card"
+        className="win11-hero-card list-row-enter"
         style={{
+          ["--stagger-i" as string]: 0,
           background: heroTheme.bg,
           border: `1px solid ${heroTheme.border}`,
           boxShadow: tokens.shadow4,
@@ -330,7 +436,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div className="row-between" style={{ flexWrap: "wrap", gap: 14 }}>
           <div className="row-gap" style={{ gap: 14, minWidth: 0, flex: 1 }}>
             <div
-              className="hero-icon-badge"
+              className={`hero-icon-badge${isConnected ? " is-connected" : ""}${isTransitioning ? " is-transitioning" : ""}`}
               style={{
                 width: 44,
                 height: 44,
@@ -341,22 +447,39 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               {isTransitioning ? (
                 <Spinner size="small" />
               ) : isConnected ? (
-                <ShieldCheckmarkFilled style={{ fontSize: 22 }} />
+                <ShieldCheckmarkFilled className="pop-in" style={{ fontSize: 22 }} />
               ) : (
-                <PlugDisconnectedRegular style={{ fontSize: 22 }} />
+                <PlugDisconnectedRegular className="pop-in" style={{ fontSize: 22 }} />
               )}
             </div>
 
-            <div className="col-gap" style={{ gap: 2, minWidth: 0 }}>
+            <div className="col-gap" style={{ gap: 3, minWidth: 0 }}>
               <Title3 style={{ lineHeight: 1.2 }}>{heroTitle}</Title3>
               <Text
                 size={300}
                 style={{ color: tokens.colorNeutralForeground3 }}
               >
                 {isConnected
-                  ? `Режим: ${modeSummaryLabel}${trafficLabel ? ` • ${trafficLabel}` : ""}`
+                  ? `Режим: ${modeSummaryLabel}${sessionUptime ? ` • ${sessionUptime}` : ""}${trafficLabel ? ` • ${trafficLabel}` : ""}`
                   : trafficLabel ?? "Выберите сервер ниже и нажмите «Подключить»"}
               </Text>
+              <SmoothCollapse open={isConnected}>
+                <Text
+                  size={200}
+                  style={{
+                    color: tokens.colorNeutralForeground3,
+                    display: "block",
+                    paddingTop: 1,
+                  }}
+                >
+                  ↓ {formatBytesPerSec(trafficStats.downlinkBps)} • ↑{" "}
+                  {formatBytesPerSec(trafficStats.uplinkBps)} (сессия:{" "}
+                  {formatBytes(
+                    trafficStats.downlinkBytes + trafficStats.uplinkBytes
+                  )}
+                  )
+                </Text>
+              </SmoothCollapse>
             </div>
           </div>
 
@@ -375,8 +498,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* Server Dropdown Card */}
       <Card
-        className="win11-card"
+        className="win11-card list-row-enter"
         style={{
+          ["--stagger-i" as string]: 1,
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
           boxShadow: tokens.shadow2,
@@ -385,7 +509,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         }}
       >
         <div className="col-gap" style={{ gap: 8 }}>
-          <div className="row-between">
+          <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
             <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
               <Text weight="semibold" size={300}>
                 Сервер
@@ -398,45 +522,85 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 {updatedText}
               </Text>
             </div>
-            <Button
-              appearance="secondary"
-              size="small"
-              icon={busySub ? <Spinner size="tiny" /> : <ArrowSyncRegular />}
-              disabled={busySub}
-              onClick={handleRefresh}
-            >
-              Обновить
-            </Button>
+            <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
+              {fastestProfile && fastestProfile.id !== activeProfile?.id && (
+                <Button
+                  appearance="subtle"
+                  size="small"
+                  className="pop-in"
+                  icon={<FlashRegular />}
+                  onClick={() => void handleSelectWithFeedback(fastestProfile.id)}
+                >
+                  Быстрейший ({fastestProfile.ms} мс)
+                </Button>
+              )}
+              {hasAnyPings && (
+                <Button
+                  appearance={sortByPing ? "primary" : "subtle"}
+                  size="small"
+                  className="pop-in"
+                  icon={<ArrowSortRegular />}
+                  onClick={() => setSortByPing((v) => !v)}
+                >
+                  По пингу
+                </Button>
+              )}
+              {pingingProfiles ? (
+                <Button
+                  appearance="secondary"
+                  size="small"
+                  icon={<DismissRegular />}
+                  onClick={() => void onCancelPing()}
+                >
+                  Стоп
+                </Button>
+              ) : (
+                <Button
+                  appearance="secondary"
+                  size="small"
+                  icon={<PulseRegular />}
+                  disabled={subscription.profiles.length === 0}
+                  onClick={() => void onPingAllProfiles()}
+                >
+                  Пинг
+                </Button>
+              )}
+              <Button
+                appearance="secondary"
+                size="small"
+                icon={busySub ? <Spinner size="tiny" /> : <ArrowSyncRegular />}
+                disabled={busySub}
+                onClick={handleRefresh}
+              >
+                Обновить
+              </Button>
+            </div>
           </div>
 
           <ServerDropdown
             profiles={subscription.profiles}
             activeProfile={activeProfile}
             isDark={isDark}
-            onSelect={(id) => void onSelectProfile(id)}
+            pings={profilePings}
+            sortByPing={sortByPing}
+            onSelect={(id) => void handleSelectWithFeedback(id)}
           />
-
-          {pendingProfileSwitch && (
-            <Text
-              size={200}
-              style={{ color: tokens.colorPaletteMarigoldForeground1 }}
-            >
-              Выбран новый профиль — переподключите VPN, чтобы применить его.
-            </Text>
-          )}
         </div>
       </Card>
 
       {/* General Traffic Route Scheme */}
-      <RouteTopologyGraph
-        vpnStatus={vpnStatus.status}
-        isDark={isDark}
-      />
+      <div className="list-row-enter" style={{ ["--stagger-i" as string]: 2 }}>
+        <RouteTopologyGraph
+          vpnStatus={vpnStatus.status}
+          isDark={isDark}
+        />
+      </div>
 
       {/* VPN Modes & Core-only Card */}
       <Card
-        className="win11-card"
+        className="win11-card list-row-enter"
         style={{
+          ["--stagger-i" as string]: 3,
           backgroundColor: tokens.colorNeutralBackground1,
           border: `1px solid ${tokens.colorNeutralStroke2}`,
           boxShadow: tokens.shadow2,
@@ -451,6 +615,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <span
                 className="win11-status-dot-sm"
                 style={{
+                  transition: "background-color 220ms ease",
                   backgroundColor: isCoreOnly
                     ? tokens.colorBrandForeground1
                     : isDark
@@ -514,6 +679,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       color: selected
                         ? tokens.colorBrandForeground1
                         : tokens.colorNeutralForeground3,
+                      transform: selected ? "scale(1.08)" : "scale(1)",
+                      transition:
+                        "color 200ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
                     }}
                   >
                     {t.icon}
@@ -556,33 +724,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
             }}
           >
-            {isCoreOnly ? (
-              <Text
-                size={300}
-                style={{
-                  color: tokens.colorNeutralForeground3,
-                  lineHeight: 1.45,
-                  display: "block",
-                }}
-              >
-                <b style={{ color: tokens.colorNeutralForeground2 }}>
-                  Режим «Только ядро»:
-                </b>{" "}
-                Xray открывает локальный прокси без перехвата всей системы и
-                игр — направляйте браузер, Discord и нужные программы точечно.
-              </Text>
-            ) : (
-              <Text
-                size={300}
-                style={{
-                  color: tokens.colorNeutralForeground3,
-                  lineHeight: 1.45,
-                  display: "block",
-                }}
-              >
-                Выключите оба тумблера выше, чтобы оставить только локальное ядро Xray и направлять программы точечно.
-              </Text>
-            )}
+            <div key={isCoreOnly ? "core" : "mode"} className="tab-panel-enter">
+              {isCoreOnly ? (
+                <Text
+                  size={300}
+                  style={{
+                    color: tokens.colorNeutralForeground3,
+                    lineHeight: 1.45,
+                    display: "block",
+                  }}
+                >
+                  <b style={{ color: tokens.colorNeutralForeground2 }}>
+                    Режим «Только ядро»:
+                  </b>{" "}
+                  Xray открывает локальный прокси без перехвата всей системы и
+                  игр — направляйте браузер, Discord и нужные программы точечно.
+                </Text>
+              ) : (
+                <Text
+                  size={300}
+                  style={{
+                    color: tokens.colorNeutralForeground3,
+                    lineHeight: 1.45,
+                    display: "block",
+                  }}
+                >
+                  Выключите оба тумблера выше, чтобы оставить только локальное ядро Xray и направлять программы точечно.
+                </Text>
+              )}
+            </div>
           </div>
         </div>
       </Card>

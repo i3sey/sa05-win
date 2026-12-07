@@ -19,7 +19,6 @@ import {
   ArrowDownloadRegular,
   ArrowSyncRegular,
   ChevronDownRegular,
-  ChevronUpRegular,
   DeleteRegular,
   FolderOpenRegular,
   OpenRegular,
@@ -32,6 +31,7 @@ import {
   WarningFilled,
 } from "@fluentui/react-icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { SmoothCollapse } from "../components/SmoothCollapse";
 import {
   DiscordInstallationStatus,
   DroverOverview,
@@ -262,6 +262,7 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
               ? "rgba(252, 225, 0, 0.08)"
               : "rgba(157, 93, 0, 0.07)",
           border: `1px solid ${tokens.colorNeutralStroke2}`,
+          transition: "background-color 280ms ease, border-color 280ms ease",
         }}
       >
         <div className="row-gap" style={{ gap: 12, minWidth: 0 }}>
@@ -411,7 +412,7 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
           </div>
         </Card>
       ) : (
-        overview?.installations.map((item) => {
+        overview?.installations.map((item, idx) => {
           const st = statusMeta(item.proxyMatch);
           const itemBusy = busyKey?.startsWith(item.appDir) ?? false;
           const diagOpen = Boolean(expandedDiag[item.appDir]);
@@ -419,8 +420,9 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
           return (
             <Card
               key={item.appDir}
-              className="win11-card"
+              className="win11-card list-row-enter"
               style={{
+                ["--stagger-i" as string]: idx,
                 ...rowSurface,
                 boxShadow: tokens.shadow2,
               }}
@@ -614,6 +616,7 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
                   <button
                     type="button"
                     className="win11-expander-trigger"
+                    aria-expanded={diagOpen}
                     onClick={() =>
                       setExpandedDiag((prev) => ({
                         ...prev,
@@ -628,10 +631,12 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
                     >
                       Файлы и диагностика
                     </Text>
-                    {diagOpen ? <ChevronUpRegular /> : <ChevronDownRegular />}
+                    <span className="expander-chevron" data-open={diagOpen}>
+                      <ChevronDownRegular />
+                    </span>
                   </button>
 
-                  {diagOpen && (
+                  <SmoothCollapse open={diagOpen}>
                     <div
                       className="col-gap"
                       style={{ gap: 8, paddingTop: 4, paddingBottom: 4 }}
@@ -725,7 +730,7 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
                         </Text>
                       )}
                     </div>
-                  )}
+                  </SmoothCollapse>
                 </div>
               </div>
             </Card>
@@ -742,6 +747,7 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
           type="button"
           className="win11-expander-trigger"
           style={{ minHeight: 52 }}
+          aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen((v) => !v)}
         >
           <div className="row-gap" style={{ gap: 12, minWidth: 0 }}>
@@ -761,10 +767,12 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
               </Text>
             </div>
           </div>
-          {advancedOpen ? <ChevronUpRegular /> : <ChevronDownRegular />}
+          <span className="expander-chevron" data-open={advancedOpen}>
+            <ChevronDownRegular />
+          </span>
         </button>
 
-        {advancedOpen && (
+        <SmoothCollapse open={advancedOpen}>
           <div
             className="col-gap"
             style={{
@@ -846,7 +854,7 @@ export const DroverScreen: React.FC<DroverScreenProps> = ({
               </div>
             </div>
           </div>
-        )}
+        </SmoothCollapse>
       </Card>
     </div>
   );

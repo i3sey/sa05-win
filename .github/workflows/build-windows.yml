@@ -2,8 +2,13 @@ name: Build SA05 Windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -28,9 +33,43 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri Windows installer
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run tauri build
+
+      - name: Prepare fixed-name release installer
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "NSIS installer not found in src-tauri/target/release/bundle/nsis"
+          }
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Copy-Item -Path $installer.FullName -Destination "release-assets/SA05-Setup.exe" -Force
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
         with:
-          projectPath: .
-          tauriScript: npm run tauri
+          name: SA05-Setup
+          path: release-assets/SA05-Setup.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          gh release view $env:TAG_NAME *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($releaseExists) {
+            gh release upload $env:TAG_NAME "release-assets/SA05-Setup.exe" --clobber
+          } else {
+            gh release create $env:TAG_NAME "release-assets/SA05-Setup.exe" `
+              --title "SA05 $env:TAG_NAME" `
+              --generate-notes `
+              --latest
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to publish GitHub release"
+          }

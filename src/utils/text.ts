@@ -128,6 +128,28 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} ГБ`;
 }
 
+export function formatBytesPerSec(bps: number): string {
+  if (bps < 1024) {
+    return `${bps} Б/с`;
+  }
+  if (bps < 1024 * 1024) {
+    return `${(bps / 1024).toFixed(0)} КБ/с`;
+  }
+  return `${(bps / (1024 * 1024)).toFixed(1)} МБ/с`;
+}
+
+export function formatSessionDuration(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (h > 0) {
+    return `${h}:${pad(m)}:${pad(s)}`;
+  }
+  return `${pad(m)}:${pad(s)}`;
+}
+
 export function formatDaysRu(days: number): string {
   const mod100 = days % 100;
   const mod10 = days % 10;

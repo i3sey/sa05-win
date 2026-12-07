@@ -616,7 +616,7 @@ pub async fn download_latest_drover(socks_port: Option<u16>) -> Result<String, S
 fn build_http_client(socks_port: Option<u16>) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent("SA05-Win/0.1.1");
+        .user_agent(concat!("SA05-Win/", env!("CARGO_PKG_VERSION")));
     if let Some(port) = socks_port {
         let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))
             .map_err(|e| e.to_string())?;

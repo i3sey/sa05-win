@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Badge,
   Button,
@@ -11,7 +11,11 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import {
+  ArrowSyncRegular,
   CheckmarkCircleFilled,
+  CheckmarkRegular,
+  CopyRegular,
+  DeleteRegular,
   DismissCircleFilled,
   OpenRegular,
   PulseRegular,
@@ -21,19 +25,44 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   DiagnosticsReport,
   DiagnosticTargetResult,
+  LogEntry,
 } from "../types";
 
 interface DiagnosticsScreenProps {
   onRunDiagnostics: () => Promise<DiagnosticsReport>;
+  onGetLogs: () => Promise<LogEntry[]>;
+  onClearLogs: () => Promise<void>;
+  onBuildSupportReport: () => Promise<string>;
 }
 
 export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
   onRunDiagnostics,
+  onGetLogs,
+  onClearLogs,
+  onBuildSupportReport,
 }) => {
   const [running, setRunning] = useState(false);
   const [items, setItems] = useState<DiagnosticTargetResult[]>([]);
   const [summary, setSummary] = useState<string | null>(null);
   const [viaVpn, setViaVpn] = useState<boolean>(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [copiedReport, setCopiedReport] = useState(false);
+
+  const refreshLogs = useCallback(async () => {
+    try {
+      setLogs(await onGetLogs());
+    } catch {
+      // ignore log fetch failures
+    }
+  }, [onGetLogs]);
+
+  useEffect(() => {
+    void refreshLogs();
+    const id = window.setInterval(() => {
+      void refreshLogs();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [refreshLogs]);
 
   useEffect(() => {
     const unlistenPromise = listen<DiagnosticTargetResult[]>(
@@ -104,11 +133,12 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
           </Text>
         ) : (
           <div className="col-gap" style={{ gap: 8 }}>
-            {items.map((item) => (
+            {items.map((item, idx) => (
               <div
                 key={item.id}
-                className="list-row"
+                className="list-row list-row-enter"
                 style={{
+                  ["--stagger-i" as string]: idx,
                   backgroundColor: tokens.colorNeutralBackground2,
                   border: `1px solid ${tokens.colorNeutralStroke2}`,
                 }}
@@ -117,6 +147,7 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
                   {item.status === "running" && <Spinner size="tiny" />}
                   {item.status === "success" && (
                     <CheckmarkCircleFilled
+                      className="pop-in"
                       style={{
                         fontSize: 18,
                         color: tokens.colorPaletteGreenForeground1,
@@ -126,6 +157,7 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
                   {(item.status === "failed" ||
                     item.status === "inconclusive") && (
                     <DismissCircleFilled
+                      className="pop-in"
                       style={{
                         fontSize: 18,
                         color: tokens.colorPaletteRedForeground1,
@@ -154,6 +186,7 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
                     <Badge
                       appearance="tint"
                       color="informative"
+                      className="pop-in"
                       style={{ borderRadius: 9999, paddingInline: 10 }}
                     >
                       {item.delayMs} мс
@@ -173,6 +206,95 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
             ))}
           </div>
         )}
+      </Card>
+
+      {/* Live Core Logs & Support Report */}
+      <Card
+        className="win11-card"
+        style={{
+          backgroundColor: tokens.colorNeutralBackground1,
+          border: `1px solid ${tokens.colorNeutralStroke2}`,
+          boxShadow: tokens.shadow2,
+        }}
+      >
+        <div className="col-gap" style={{ gap: 10 }}>
+          <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <Text weight="semibold" size={400} block>
+                Логи ядра Xray / TUN
+              </Text>
+              <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                Секретные ключи и UUID маскируются автоматически
+              </Text>
+            </div>
+            <div className="row-gap" style={{ gap: 8 }}>
+              <Button
+                appearance="secondary"
+                size="small"
+                icon={copiedReport ? <CheckmarkRegular /> : <CopyRegular />}
+                onClick={async () => {
+                  const text = await onBuildSupportReport();
+                  await navigator.clipboard.writeText(text);
+                  setCopiedReport(true);
+                  window.setTimeout(() => setCopiedReport(false), 2000);
+                }}
+              >
+                {copiedReport ? "Скопировано" : "Отчёт для поддержки"}
+              </Button>
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={<ArrowSyncRegular />}
+                onClick={() => void refreshLogs()}
+              >
+                Обновить
+              </Button>
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={<DeleteRegular />}
+                disabled={logs.length === 0}
+                onClick={async () => {
+                  await onClearLogs();
+                  setLogs([]);
+                }}
+              >
+                Очистить
+              </Button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              maxHeight: 220,
+              overflowY: "auto",
+              padding: "8px 10px",
+              borderRadius: 6,
+              backgroundColor: tokens.colorNeutralBackground2,
+              border: `1px solid ${tokens.colorNeutralStroke2}`,
+              fontFamily: "Consolas, 'Cascadia Mono', monospace",
+              fontSize: 12,
+              lineHeight: 1.45,
+              userSelect: "text",
+            }}
+          >
+            {logs.length === 0 ? (
+              <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+                Логов пока нет. Запустите ядро, чтобы увидеть события и ошибки.
+              </Text>
+            ) : (
+              logs.map((entry, idx) => (
+                <div key={`${entry.timestamp}-${idx}`} style={{ wordBreak: "break-word" }}>
+                  <span style={{ color: tokens.colorNeutralForeground3 }}>
+                    {new Date(entry.timestamp).toLocaleTimeString("ru-RU")}{" "}
+                    [{entry.source}]
+                  </span>{" "}
+                  <span>{entry.line}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </Card>
     </div>
   );
