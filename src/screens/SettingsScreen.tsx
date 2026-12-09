@@ -548,7 +548,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 size={200}
                 style={{ color: tokens.colorNeutralForeground3 }}
               >
-                Репозиторий: {settings.updateRepo} • Автопроверка раз в 3 дня
+                Репозиторий: {settings.updateRepo} • Автопроверка каждый час
                 {lastUpdateCheckAt > 0
                   ? ` • Проверено: ${new Date(
                       lastUpdateCheckAt * 1000

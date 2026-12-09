@@ -1337,7 +1337,7 @@ pub fn run() {
                 });
             }
 
-            // Periodic automatic update check (every 3 days)
+            // Periodic automatic update check (every 1 hour, polling every 5 minutes)
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -1356,7 +1356,7 @@ pub fn run() {
                         {
                             let _ = perform_update_check(&handle).await;
                         }
-                        tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+                        tokio::time::sleep(Duration::from_secs(5 * 60)).await;
                     }
                 });
             }

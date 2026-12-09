@@ -119,7 +119,12 @@ export const App: React.FC = () => {
   const [availableUpdate, setAvailableUpdate] = useState<AppRelease | null>(
     null
   );
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [dismissedUpdateTag, setDismissedUpdateTag] = useState<string | null>(
+    null
+  );
+  const [bannerUpdateError, setBannerUpdateError] = useState<string | null>(
+    null
+  );
   const [installingBannerUpdate, setInstallingBannerUpdate] = useState(false);
   const [micaActive, setMicaActive] = useState<boolean>(() =>
     Boolean((window as { __SA05_MICA__?: boolean }).__SA05_MICA__)
@@ -253,9 +258,7 @@ export const App: React.FC = () => {
       "app://update-available",
       (event) => {
         setAvailableUpdate(event.payload);
-        if (event.payload?.isNewer) {
-          setUpdateBannerDismissed(false);
-        }
+        setBannerUpdateError(null);
       }
     );
     const unlistenState = listen<PersistedAppState>(
@@ -771,57 +774,71 @@ export const App: React.FC = () => {
           </nav>
 
           <main ref={contentPaneRef} className="content-pane">
-            {availableUpdate?.isNewer && !updateBannerDismissed && (
-              <div className="content-inner banner-enter" style={{ marginBottom: 10 }}>
-                <MessageBar intent="info" style={{ borderRadius: 8 }}>
-                  <MessageBarBody>
-                    Доступно обновление <b>SA05 {availableUpdate.versionName}</b>
-                  </MessageBarBody>
-                  <MessageBarActions
-                    containerAction={
-                      <Button
-                        aria-label="Скрыть"
-                        appearance="transparent"
-                        icon={<DismissRegular />}
-                        onClick={() => setUpdateBannerDismissed(true)}
-                      />
-                    }
-                  >
-                    {availableUpdate.assetUrl ? (
+            {availableUpdate?.isNewer &&
+              dismissedUpdateTag !== availableUpdate.tagName && (
+                <div
+                  className="content-inner banner-enter"
+                  style={{ marginBottom: 10 }}
+                >
+                  <MessageBar intent="info" style={{ borderRadius: 8 }}>
+                    <MessageBarBody>
+                      Доступно обновление{" "}
+                      <b>SA05 {availableUpdate.versionName}</b>
+                      {bannerUpdateError ? ` — ${bannerUpdateError}` : ""}
+                    </MessageBarBody>
+                    <MessageBarActions
+                      containerAction={
+                        <Button
+                          aria-label="Скрыть"
+                          appearance="transparent"
+                          icon={<DismissRegular />}
+                          onClick={() =>
+                            setDismissedUpdateTag(availableUpdate.tagName)
+                          }
+                        />
+                      }
+                    >
+                      {availableUpdate.assetUrl && (
+                        <Button
+                          size="small"
+                          appearance="primary"
+                          disabled={installingBannerUpdate}
+                          icon={
+                            installingBannerUpdate ? (
+                              <Spinner size="tiny" />
+                            ) : (
+                              <ArrowDownloadRegular />
+                            )
+                          }
+                          onClick={async () => {
+                            setInstallingBannerUpdate(true);
+                            setBannerUpdateError(null);
+                            try {
+                              await invoke<void>("install_update", {
+                                assetUrl: availableUpdate.assetUrl,
+                                assetName: availableUpdate.assetName,
+                              });
+                            } catch (err) {
+                              setBannerUpdateError(String(err));
+                            } finally {
+                              setInstallingBannerUpdate(false);
+                            }
+                          }}
+                        >
+                          Установить
+                        </Button>
+                      )}
                       <Button
                         size="small"
-                        appearance="primary"
-                        disabled={installingBannerUpdate}
-                        icon={
-                          installingBannerUpdate ? (
-                            <Spinner size="tiny" />
-                          ) : (
-                            <ArrowDownloadRegular />
-                          )
-                        }
-                        onClick={async () => {
-                          setInstallingBannerUpdate(true);
-                          try {
-                            await invoke<void>("install_update", {
-                              assetUrl: availableUpdate.assetUrl,
-                              assetName: availableUpdate.assetName,
-                            });
-                          } finally {
-                            setInstallingBannerUpdate(false);
-                          }
-                        }}
+                        appearance="secondary"
+                        onClick={() => setTab("settings")}
                       >
-                        Установить
-                      </Button>
-                    ) : (
-                      <Button size="small" onClick={() => setTab("settings")}>
                         Подробнее
                       </Button>
-                    )}
-                  </MessageBarActions>
-                </MessageBar>
-              </div>
-            )}
+                    </MessageBarActions>
+                  </MessageBar>
+                </div>
+              )}
             {fromGuide && tab !== "guide" && (
               <div className="content-inner banner-enter" style={{ marginBottom: 10 }}>
                 <Button

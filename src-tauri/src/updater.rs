@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::models::AppRelease;
 
-pub const AUTO_UPDATE_INTERVAL_SECS: i64 = 3 * 24 * 60 * 60;
+pub const AUTO_UPDATE_INTERVAL_SECS: i64 = 60 * 60;
 
 pub fn current_unix_secs() -> i64 {
     std::time::SystemTime::now()
@@ -145,9 +145,12 @@ pub async fn download_and_launch_installer(asset_url: &str, asset_name: &str) ->
 
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &dest.to_string_lossy()])
-            .spawn()
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", &dest.to_string_lossy()]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn()
             .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
     }
 
@@ -180,12 +183,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checks_three_day_update_interval() {
+    fn checks_hourly_update_interval() {
         let now = 1_700_000_000;
         assert!(is_auto_check_due(0, now));
         assert!(!is_auto_check_due(now - 60, now));
         assert!(!is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS + 1, now));
         assert!(is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS, now));
-        assert!(is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS - 3600, now));
+        assert!(is_auto_check_due(now - AUTO_UPDATE_INTERVAL_SECS - 600, now));
     }
 }
