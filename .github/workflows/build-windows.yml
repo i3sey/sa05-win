@@ -26,6 +26,40 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Download native resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $resDir = "src-tauri/resources"
+          $tmpDir = Join-Path $env:RUNNER_TEMP "sa05-res"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+          $xrayZip = Join-Path $tmpDir "xray.zip"
+          Invoke-WebRequest -Uri "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip" -OutFile $xrayZip
+          Expand-Archive -Path $xrayZip -DestinationPath (Join-Path $tmpDir "xray") -Force
+          Copy-Item (Join-Path $tmpDir "xray/xray.exe") (Join-Path $resDir "xray.exe") -Force
+          Copy-Item (Join-Path $tmpDir "xray/geoip.dat") (Join-Path $resDir "geoip.dat") -Force
+          Copy-Item (Join-Path $tmpDir "xray/geosite.dat") (Join-Path $resDir "geosite.dat") -Force
+
+          $t2sZip = Join-Path $tmpDir "tun2socks.zip"
+          Invoke-WebRequest -Uri "https://github.com/xjasonlyu/tun2socks/releases/download/v2.7.0/tun2socks-windows-amd64.zip" -OutFile $t2sZip
+          Expand-Archive -Path $t2sZip -DestinationPath (Join-Path $tmpDir "tun2socks") -Force
+          $t2sExe = Get-ChildItem -Path (Join-Path $tmpDir "tun2socks") -Filter "*.exe" -Recurse | Select-Object -First 1
+          if (-not $t2sExe) { throw "tun2socks exe not found in archive" }
+          Copy-Item $t2sExe.FullName (Join-Path $resDir "tun2socks.exe") -Force
+
+          $wintunZip = Join-Path $tmpDir "wintun.zip"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $wintunZip
+          Expand-Archive -Path $wintunZip -DestinationPath (Join-Path $tmpDir "wintun") -Force
+          Copy-Item (Join-Path $tmpDir "wintun/wintun/bin/amd64/wintun.dll") (Join-Path $resDir "wintun.dll") -Force
+
+          foreach ($f in @("xray.exe", "tun2socks.exe", "wintun.dll", "geoip.dat", "geosite.dat")) {
+            if (-not (Test-Path (Join-Path $resDir $f))) {
+              throw "Missing native resource: $f"
+            }
+          }
+          Get-ChildItem $resDir | Select-Object Name, Length
+
       - name: Build frontend
         run: npm run build
 
