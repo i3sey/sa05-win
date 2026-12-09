@@ -115,6 +115,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ($releaseExists) {
             gh release upload $env:TAG_NAME "release-assets/SA05-Setup.exe" --clobber
+            gh release edit $env:TAG_NAME --draft=false --latest
           } else {
             gh release create $env:TAG_NAME "release-assets/SA05-Setup.exe" `
               --title "SA05 $env:TAG_NAME" `
