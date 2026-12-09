@@ -766,7 +766,7 @@ export const App: React.FC = () => {
                 color: tokens.colorNeutralForeground3,
               }}
             >
-              v0.1.3 • Xray Core
+              v0.1.4 • Xray Core
             </Text>
           </nav>
 

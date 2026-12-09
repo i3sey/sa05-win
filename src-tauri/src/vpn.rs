@@ -480,6 +480,10 @@ impl VpnController {
         socks_port: u16,
         logs: Arc<LogBuffer>,
     ) -> Result<(), String> {
+        if !is_running_as_admin() {
+            return Err("Для режима TUN требуются права администратора Windows".into());
+        }
+
         let tun_bin = resources_dir.join("tun2socks.exe");
         let wintun_dll = resources_dir.join("wintun.dll");
         if !tun_bin.is_file() || !wintun_dll.is_file() {
@@ -499,12 +503,7 @@ impl VpnController {
 
         let mut tun_cmd = Command::new(&tun_bin);
         tun_cmd
-            .arg("-device")
-            .arg("tun://sa05-tun")
-            .arg("-proxy")
-            .arg(format!("socks5://127.0.0.1:{socks_port}"))
-            .arg("-loglevel")
-            .arg("warning")
+            .args(build_tun2socks_args(socks_port))
             .current_dir(resources_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -517,7 +516,7 @@ impl VpnController {
         guard.tun_child = Some(tun_child);
         save_recovery_state(guard);
 
-        configure_wintun_interface("sa05-tun").await?;
+        configure_wintun_interface("sa05-tun", guard.tun_child.as_mut(), &logs).await?;
         logs.push("app", "TUN-адаптер sa05-tun настроен");
         Ok(())
     }
@@ -832,6 +831,51 @@ pub fn is_running_as_admin() -> bool {
     }
 }
 
+pub fn parse_wait_for_exit_pid<I, S>(args: I) -> Option<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg.as_ref() == "--wait-for-exit" {
+            return iter.next().and_then(|v| v.as_ref().parse::<u32>().ok());
+        }
+    }
+    None
+}
+
+pub fn wait_for_process_exit(pid: u32, timeout_ms: u32) {
+    #[cfg(windows)]
+    {
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> isize;
+            fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+            if handle != 0 {
+                WaitForSingleObject(handle, timeout_ms);
+                CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, timeout_ms);
+    }
+}
+
 pub fn relaunch_as_admin() -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -850,6 +894,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
         }
 
         let exe = std::env::current_exe()
+            .map(normalize_windows_path)
             .map_err(|e| format!("Не удалось определить путь к приложению: {e}"))?;
         let verb: Vec<u16> = "runas\0".encode_utf16().collect();
         let file: Vec<u16> = exe
@@ -857,12 +902,14 @@ pub fn relaunch_as_admin() -> Result<(), String> {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        let params_str = format!("--wait-for-exit {}", std::process::id());
+        let params: Vec<u16> = params_str.encode_utf16().chain(std::iter::once(0)).collect();
         let res = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
                 verb.as_ptr(),
                 file.as_ptr(),
-                std::ptr::null(),
+                params.as_ptr(),
                 std::ptr::null(),
                 1,
             )
@@ -1065,29 +1112,73 @@ fn add_tun_bypass_routes(remote_addrs: &[String], gw_opt: Option<&str>) -> Vec<S
     added
 }
 
-async fn configure_wintun_interface(iface_name: &str) -> Result<(), String> {
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    let mut ip_cmd = Command::new("netsh");
-    ip_cmd.args([
-        "interface",
-        "ip",
-        "set",
-        "address",
-        &format!("name={iface_name}"),
-        "static",
-        "10.10.10.2",
-        "255.255.255.252",
-    ]);
-    hide_console_window(&mut ip_cmd);
-    let status = ip_cmd
-        .status()
-        .await
-        .map_err(|e| format!("Ошибка netsh: {e}"))?;
-    if !status.success() {
-        return Err(
-            "Не удалось настроить TUN-интерфейс (для режима TUN требуются права администратора)"
-                .into(),
+fn build_tun2socks_args(socks_port: u16) -> Vec<String> {
+    vec![
+        "--device".to_string(),
+        "tun://sa05-tun".to_string(),
+        "--proxy".to_string(),
+        format!("socks5://127.0.0.1:{socks_port}"),
+        "--loglevel".to_string(),
+        "warn".to_string(),
+    ]
+}
+
+async fn configure_wintun_interface(
+    iface_name: &str,
+    mut tun_child: Option<&mut Child>,
+    logs: &Arc<LogBuffer>,
+) -> Result<(), String> {
+    let mut configured = false;
+    let mut last_exit_code = String::new();
+
+    for attempt in 0..25 {
+        tokio::time::sleep(Duration::from_millis(if attempt == 0 { 250 } else { 200 })).await;
+
+        if let Some(child) = tun_child.as_deref_mut() {
+            if let Ok(Some(exit)) = child.try_wait() {
+                let msg = format!("tun2socks.exe завершился при запуске ({exit})");
+                logs.push("app", &msg);
+                return Err(msg);
+            }
+        }
+
+        let mut ip_cmd = Command::new("netsh");
+        ip_cmd.args([
+            "interface",
+            "ip",
+            "set",
+            "address",
+            &format!("name={iface_name}"),
+            "static",
+            "10.10.10.2",
+            "255.255.255.252",
+        ]);
+        hide_console_window(&mut ip_cmd);
+        let output = ip_cmd
+            .output()
+            .await
+            .map_err(|e| format!("Ошибка netsh: {e}"))?;
+        if output.status.success() {
+            configured = true;
+            break;
+        }
+        last_exit_code = output.status.to_string();
+    }
+
+    if !configured {
+        logs.push(
+            "app",
+            &format!("netsh не смог настроить {iface_name}: {last_exit_code}"),
         );
+        if !is_running_as_admin() {
+            return Err(
+                "Не удалось настроить TUN-интерфейс (для режима TUN требуются права администратора)"
+                    .into(),
+            );
+        }
+        return Err(format!(
+            "Не удалось настроить TUN-интерфейс {iface_name} (netsh: {last_exit_code})"
+        ));
     }
 
     let mut dns_cmd = Command::new("netsh");
@@ -1106,12 +1197,32 @@ async fn configure_wintun_interface(iface_name: &str) -> Result<(), String> {
     let mut r1 = Command::new("route");
     r1.args(["add", "0.0.0.0", "mask", "128.0.0.0", "10.10.10.1", "metric", "5"]);
     hide_console_window(&mut r1);
-    let _ = r1.status().await;
+    let r1_out = r1
+        .output()
+        .await
+        .map_err(|e| format!("Ошибка route add 0.0.0.0/1: {e}"))?;
+    if !r1_out.status.success() {
+        logs.push(
+            "app",
+            &format!("Ошибка route add 0.0.0.0/1 ({})", r1_out.status),
+        );
+        return Err("Не удалось добавить маршрут 0.0.0.0/1 для TUN".into());
+    }
 
     let mut r2 = Command::new("route");
     r2.args(["add", "128.0.0.0", "mask", "128.0.0.0", "10.10.10.1", "metric", "5"]);
     hide_console_window(&mut r2);
-    let _ = r2.status().await;
+    let r2_out = r2
+        .output()
+        .await
+        .map_err(|e| format!("Ошибка route add 128.0.0.0/1: {e}"))?;
+    if !r2_out.status.success() {
+        logs.push(
+            "app",
+            &format!("Ошибка route add 128.0.0.0/1 ({})", r2_out.status),
+        );
+        return Err("Не удалось добавить маршрут 128.0.0.0/1 для TUN".into());
+    }
     Ok(())
 }
 
@@ -1203,6 +1314,35 @@ mod tests {
         assert_eq!(
             normalize_windows_path(PathBuf::from(r"\\?\UNC\server\share\SA05")),
             PathBuf::from(r"\\?\UNC\server\share\SA05")
+        );
+    }
+
+    #[test]
+    fn tun2socks_args_use_pflag_long_flags() {
+        let args = build_tun2socks_args(10808);
+        assert_eq!(
+            args,
+            vec![
+                "--device",
+                "tun://sa05-tun",
+                "--proxy",
+                "socks5://127.0.0.1:10808",
+                "--loglevel",
+                "warn",
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_wait_for_exit_pid_from_args() {
+        assert_eq!(
+            parse_wait_for_exit_pid(["sa05-win.exe", "--wait-for-exit", "4242"]),
+            Some(4242)
+        );
+        assert_eq!(parse_wait_for_exit_pid(["sa05-win.exe", "--autostart"]), None);
+        assert_eq!(
+            parse_wait_for_exit_pid(["sa05-win.exe", "--wait-for-exit", "bad"]),
+            None
         );
     }
 }

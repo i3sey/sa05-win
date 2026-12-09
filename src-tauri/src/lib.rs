@@ -673,6 +673,7 @@ fn get_is_admin() -> bool {
 async fn relaunch_as_admin(app: AppHandle, state: State<'_, SharedState>) -> Result<(), String> {
     let _ = state.vpn.disconnect().await;
     vpn::relaunch_as_admin()?;
+    tauri_plugin_single_instance::destroy(&app);
     app.exit(0);
     Ok(())
 }
@@ -1103,6 +1104,9 @@ async fn apply_window_theme(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(wait_pid) = vpn::parse_wait_for_exit_pid(std::env::args()) {
+        vpn::wait_for_process_exit(wait_pid, 5000);
+    }
     let launch_flags = autostart::parse_launch_flags(std::env::args());
     let pending_subscription_url = std::env::args()
         .skip(1)

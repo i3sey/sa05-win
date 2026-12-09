@@ -270,6 +270,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     !isAdmin &&
     (settings.tunEnabled ||
       activeErrorText?.toLowerCase().includes("администратор") === true);
+  const showErrorBanner =
+    Boolean(activeErrorText) &&
+    !(
+      needsAdminBanner &&
+      activeErrorText?.toLowerCase().includes("администратор") === true
+    );
 
   const heroTitle = (() => {
     switch (vpnStatus.status) {
@@ -394,7 +400,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </div>
 
-      {activeErrorText && (
+      {showErrorBanner && activeErrorText && (
         <div className="banner-enter">
           <MessageBar intent="error" style={{ borderRadius: 12 }}>
             <MessageBarBody>{activeErrorText}</MessageBarBody>
