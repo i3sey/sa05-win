@@ -32,6 +32,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $resDir = "src-tauri/resources"
           $tmpDir = Join-Path $env:RUNNER_TEMP "sa05-res"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
           New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
           $xrayZip = Join-Path $tmpDir "xray.zip"
@@ -54,10 +55,12 @@ jobs:
           Copy-Item (Join-Path $tmpDir "wintun/wintun/bin/amd64/wintun.dll") (Join-Path $resDir "wintun.dll") -Force
 
           foreach ($f in @("xray.exe", "tun2socks.exe", "wintun.dll", "geoip.dat", "geosite.dat")) {
-            if (-not (Test-Path (Join-Path $resDir $f))) {
-              throw "Missing native resource: $f"
+            $item = Get-Item (Join-Path $resDir $f) -ErrorAction SilentlyContinue
+            if (-not $item -or $item.Length -le 0) {
+              throw "Missing or empty native resource: $f"
             }
           }
+          & (Join-Path $resDir "xray.exe") version
           Get-ChildItem $resDir | Select-Object Name, Length
 
       - name: Build frontend
@@ -69,12 +72,26 @@ jobs:
       - name: Build Tauri Windows installer
         run: npm run tauri build
 
-      - name: Prepare fixed-name release installer
+      - name: Prepare and verify fixed-name release installer
         shell: pwsh
         run: |
-          $installer = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
           if (-not $installer) {
             throw "NSIS installer not found in src-tauri/target/release/bundle/nsis"
+          }
+          if ($installer.Length -lt 15MB) {
+            throw "NSIS installer is unexpectedly small ($($installer.Length) bytes) — native resources may be missing"
+          }
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            $listing = (& 7z l $installer.FullName) -join "`n"
+            foreach ($expected in @("resources\xray.exe", "resources\tun2socks.exe", "resources\wintun.dll", "resources\geoip.dat", "resources\geosite.dat")) {
+              if ($listing -notmatch [regex]::Escape($expected)) {
+                throw "Installer $($installer.Name) is missing $expected"
+              }
+            }
           }
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
           Copy-Item -Path $installer.FullName -Destination "release-assets/SA05-Setup.exe" -Force

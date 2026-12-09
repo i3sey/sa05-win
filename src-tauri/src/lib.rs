@@ -711,9 +711,29 @@ async fn build_support_report(
     let settings = state.persisted.lock().await.settings.clone();
     let logs = state.vpn.logs();
 
+    let resources_summary = match resolve_resources_dir(&app) {
+        Ok(dir) => {
+            let files = ["xray.exe", "tun2socks.exe", "wintun.dll", "geoip.dat", "geosite.dat"];
+            let status: Vec<String> = files
+                .iter()
+                .map(|name| {
+                    let p = dir.join(name);
+                    if p.is_file() {
+                        format!("{name}:ok")
+                    } else {
+                        format!("{name}:missing")
+                    }
+                })
+                .collect();
+            format!("Resources: {} ({})", dir.display(), status.join(", "))
+        }
+        Err(e) => format!("Resources: error ({e})"),
+    };
+
     let mut lines = vec![
         format!("SA05 v{version}"),
         format!("Windows build: {win_build} (Mica: {mica}, Admin: {is_admin})"),
+        resources_summary,
         format!(
             "VPN status: {:?} | TUN: {} | SystemProxy: {} | Exclusions: {}",
             vpn_status.status,

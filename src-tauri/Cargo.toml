@@ -1,6 +1,6 @@
 [package]
 name = "sa05-win"
-version = "0.1.2"
+version = "0.1.3"
 description = "SA05 Xray VPN client for Windows 11"
 authors = ["SA05"]
 edition = "2021"

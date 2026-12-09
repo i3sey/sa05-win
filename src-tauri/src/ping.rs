@@ -68,7 +68,7 @@ async fn run_xray_ping_once(
     host: &XrayHost,
     cancel_notify: Arc<Notify>,
 ) -> Result<u64, String> {
-    if !xray_binary.exists() {
+    if !xray_binary.is_file() {
         return Err(format!(
             "Бинарник xray.exe не найден: {}",
             xray_binary.display()

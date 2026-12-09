@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, TcpListener, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -189,9 +189,17 @@ impl VpnController {
             }
         }
 
-        let resources_dir = resolve_resources_dir(app)?;
+        let resources_dir = match resolve_resources_dir(app) {
+            Ok(dir) => dir,
+            Err(msg) => {
+                self.logs.push("app", &msg);
+                guard.status.status = VpnConnectionStatus::Error;
+                guard.status.error_message = Some(msg.clone());
+                return Err(msg);
+            }
+        };
         let xray_bin = resources_dir.join("xray.exe");
-        if !xray_bin.exists() {
+        if !xray_bin.is_file() {
             let msg = format!(
                 "Не найден xray.exe в {}. Поместите бинарник Xray-core для Windows в resources.",
                 resources_dir.display()
@@ -474,7 +482,7 @@ impl VpnController {
     ) -> Result<(), String> {
         let tun_bin = resources_dir.join("tun2socks.exe");
         let wintun_dll = resources_dir.join("wintun.dll");
-        if !tun_bin.exists() || !wintun_dll.exists() {
+        if !tun_bin.is_file() || !wintun_dll.is_file() {
             return Err(format!(
                 "Для режима TUN нужны tun2socks.exe и wintun.dll в {}",
                 resources_dir.display()
@@ -548,27 +556,91 @@ impl VpnController {
     }
 }
 
-pub fn resolve_resources_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let nested = res_dir.join("resources");
-        if nested.exists() {
-            return Ok(nested);
+/// Strips the Windows `\\?\` extended-length prefix from standard drive paths so
+/// child tools (xray.exe, tun2socks.exe) and user-facing diagnostics receive clean paths.
+pub fn normalize_windows_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                if !rest.starts_with("UNC\\") {
+                    return PathBuf::from(rest);
+                }
+            }
         }
-        if res_dir.join("geoip.dat").exists() || res_dir.join("xray.exe").exists() {
-            return Ok(res_dir);
+    }
+    path
+}
+
+fn select_resources_dir(candidates: &[PathBuf]) -> Result<PathBuf, String> {
+    let mut normalized: Vec<PathBuf> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let clean = normalize_windows_path(candidate.clone());
+        let already_present = normalized.iter().any(|existing| {
+            #[cfg(windows)]
+            {
+                existing
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&clean.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                existing == &clean
+            }
+        });
+        if !already_present {
+            normalized.push(clean);
+        }
+    }
+
+    // Prefer a directory that actually contains xray.exe so an empty/partial
+    // `resources` folder never shadows the real directory containing binaries.
+    if let Some(with_xray) = normalized
+        .iter()
+        .find(|dir| dir.is_dir() && dir.join("xray.exe").is_file())
+    {
+        return Ok(with_xray.clone());
+    }
+
+    if let Some(with_assets) = normalized.iter().find(|dir| {
+        dir.is_dir()
+            && (dir.join("geoip.dat").is_file()
+                || dir.join("geosite.dat").is_file()
+                || dir.join("tun2socks.exe").is_file()
+                || dir.join("wintun.dll").is_file())
+    }) {
+        return Ok(with_assets.clone());
+    }
+
+    if let Some(existing_dir) = normalized.iter().find(|dir| dir.is_dir()) {
+        return Ok(existing_dir.clone());
+    }
+
+    Err("Папка resources не найдена".into())
+}
+
+fn push_dir_candidates(out: &mut Vec<PathBuf>, base: &Path) {
+    out.push(base.join("resources"));
+    out.push(base.to_path_buf());
+}
+
+pub fn resolve_resources_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+
+    if let Ok(res_dir) = app.path().resource_dir() {
+        push_dir_candidates(&mut candidates, &res_dir);
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            push_dir_candidates(&mut candidates, exe_dir);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        let dev_res = cwd.join("src-tauri").join("resources");
-        if dev_res.exists() {
-            return Ok(dev_res);
-        }
-        let direct_res = cwd.join("resources");
-        if direct_res.exists() {
-            return Ok(direct_res);
-        }
+        candidates.push(cwd.join("src-tauri").join("resources"));
+        candidates.push(cwd.join("resources"));
     }
-    Err("Папка resources не найдена".into())
+
+    select_resources_dir(&candidates)
 }
 
 pub fn list_running_processes() -> Vec<ProcessItem> {
@@ -1078,5 +1150,59 @@ mod tests {
         });
         let (up, down) = extract_outbound_totals(&sample, &["proxy-de".to_string()]);
         assert_eq!((up, down), (1200, 4800));
+    }
+
+    #[test]
+    fn select_resources_dir_prefers_dir_with_xray_over_empty_resources_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "sa05-res-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let empty_dir = root.join("empty-resources");
+        let real_dir = root.join("real-resources");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::write(empty_dir.join("README.txt"), "placeholder").unwrap();
+        std::fs::write(real_dir.join("xray.exe"), "binary").unwrap();
+
+        let chosen = select_resources_dir(&[empty_dir.clone(), real_dir.clone()]).unwrap();
+        assert_eq!(chosen, real_dir);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn select_resources_dir_falls_back_to_existing_dir_when_xray_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "sa05-res-fallback-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let missing_dir = root.join("missing");
+        let empty_dir = root.join("resources");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+
+        let chosen = select_resources_dir(&[missing_dir, empty_dir.clone()]).unwrap();
+        assert_eq!(chosen, empty_dir);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_windows_path_strips_extended_drive_prefix() {
+        assert_eq!(
+            normalize_windows_path(PathBuf::from(r"\\?\C:\Users\Test\AppData\Local\SA05")),
+            PathBuf::from(r"C:\Users\Test\AppData\Local\SA05")
+        );
+        assert_eq!(
+            normalize_windows_path(PathBuf::from(r"\\?\UNC\server\share\SA05")),
+            PathBuf::from(r"\\?\UNC\server\share\SA05")
+        );
     }
 }
