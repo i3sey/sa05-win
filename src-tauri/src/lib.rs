@@ -382,27 +382,55 @@ async fn apply_vpn_toggles_and_save(
     system_proxy_enabled: bool,
 ) -> Result<PersistedAppState, String> {
     let state = app.state::<SharedState>();
-    let profile = {
+    let (profile, excluded) = {
         let guard = state.persisted.lock().await;
-        guard.subscription.active_profile().cloned()
+        (
+            guard.subscription.active_profile().cloned(),
+            guard.settings.excluded_processes.clone(),
+        )
     };
 
-    let status = state
+    match state
         .vpn
-        .apply_toggles(app, profile.as_ref(), tun_enabled, system_proxy_enabled)
-        .await?;
+        .apply_toggles(
+            app,
+            profile.as_ref(),
+            tun_enabled,
+            system_proxy_enabled,
+            &excluded,
+        )
+        .await
+    {
+        Ok(status) => {
+            let updated = {
+                let mut guard = state.persisted.lock().await;
+                guard.settings.tun_enabled = tun_enabled;
+                guard.settings.system_proxy_enabled = system_proxy_enabled;
+                subscription::save_persisted_state(&guard)?;
+                guard.clone()
+            };
 
-    let updated = {
-        let mut guard = state.persisted.lock().await;
-        guard.settings.tun_enabled = tun_enabled;
-        guard.settings.system_proxy_enabled = system_proxy_enabled;
-        subscription::save_persisted_state(&guard)?;
-        guard.clone()
-    };
-
-    refresh_tray_menu(app).await;
-    let _ = app.emit("vpn://status-changed", &status);
-    Ok(updated)
+            refresh_tray_menu(app).await;
+            let _ = app.emit("vpn://status-changed", &status);
+            Ok(updated)
+        }
+        Err(err) => {
+            // Preserve the user's TUN preference when elevation is needed so clicking
+            // "Relaunch as administrator" immediately starts with TUN enabled.
+            if tun_enabled && !vpn::is_running_as_admin() {
+                let updated = {
+                    let mut guard = state.persisted.lock().await;
+                    guard.settings.tun_enabled = true;
+                    guard.settings.system_proxy_enabled = system_proxy_enabled;
+                    let _ = subscription::save_persisted_state(&guard);
+                    guard.clone()
+                };
+                refresh_tray_menu(app).await;
+                let _ = app.emit("app://persisted-state-changed", &updated);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1308,11 +1336,13 @@ pub fn run() {
             if initial_auto_connect && initial_is_authorized {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let max_attempts = if launch_flags.autostart && initial_tun_enabled {
-                        3
-                    } else {
-                        1
-                    };
+                    let max_attempts =
+                        if launch_flags.autostart && initial_tun_enabled && vpn::is_running_as_admin()
+                        {
+                            3
+                        } else {
+                            1
+                        };
 
                     for attempt in 1..=max_attempts {
                         let state = handle.state::<SharedState>();
